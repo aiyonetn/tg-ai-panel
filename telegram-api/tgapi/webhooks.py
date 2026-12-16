@@ -20,7 +20,9 @@ from typing import Any
 
 import httpx
 
-from .db import Database, iso_utc, new_delivery_id, parse_iso_utc, utc_now
+from .domain.ids import new_delivery_id
+from .domain.time import iso_utc, parse_iso_utc, utc_now
+from .persistence.repositories import DeliveriesRepository, JobsRepository, WebhooksRepository
 
 logger = logging.getLogger("tgapi.webhooks")
 
@@ -71,13 +73,17 @@ class WebhookDispatcher:
 
     def __init__(
         self,
-        db: Database,
+        webhooks: WebhooksRepository,
+        deliveries: DeliveriesRepository,
+        jobs: JobsRepository,
         *,
         max_attempts: int = MAX_ATTEMPTS,
         retry_delays: tuple[float, ...] = RETRY_DELAYS,
         request_timeout: float = REQUEST_TIMEOUT,
     ) -> None:
-        self.db = db
+        self.webhooks = webhooks
+        self.deliveries = deliveries
+        self.jobs = jobs
         self.max_attempts = int(max_attempts)
         self.retry_delays = tuple(float(x) for x in retry_delays)
         self.request_timeout = float(request_timeout)
@@ -99,7 +105,7 @@ class WebhookDispatcher:
             headers={"User-Agent": WEBHOOK_USER_AGENT},
         )
         try:
-            pending = self.db.list_pending_deliveries()
+            pending = self.deliveries.list_pending_deliveries()
         except Exception:  # noqa: BLE001
             logger.exception("Bekleyen webhook teslimatları okunamadı")
             pending = []
@@ -143,7 +149,7 @@ class WebhookDispatcher:
         delivery_id = str(row["id"])
         attempts = int(row.get("attempts") or 0)
         if attempts >= self.max_attempts:
-            self.db.update_delivery(
+            self.deliveries.update_delivery(
                 delivery_id,
                 status="failed",
                 last_error=row.get("last_error") or "maksimum deneme sayısına ulaşıldı",
@@ -177,11 +183,11 @@ class WebhookDispatcher:
         if event is None:
             return
         try:
-            webhooks = self.db.list_webhooks()
+            webhooks = self.webhooks.list_webhooks()
         except Exception:  # noqa: BLE001
             logger.exception("Webhook listesi okunamadı [job_id=%s]", job.get("id"))
             return
-        public_job = Database.public_job(job)
+        public_job = self.jobs.public_job(job)
         for webhook in webhooks:
             if not webhook.get("enabled"):
                 continue
@@ -193,7 +199,7 @@ class WebhookDispatcher:
             delivery_id = new_delivery_id()
             payload = build_payload(event, delivery_id, public_job)
             try:
-                self.db.create_delivery(
+                self.deliveries.create_delivery(
                     webhook_id=str(webhook["id"]),
                     event=event,
                     job_id=str(job.get("id")),
@@ -256,12 +262,12 @@ class WebhookDispatcher:
         """Bir teslimatı en fazla `max_attempts` kez dener; arada 1 sn ve 5 sn bekler."""
         try:
             while True:
-                row = self.db.get_delivery(delivery_id)
+                row = self.deliveries.get_delivery(delivery_id)
                 if row is None or row["status"] != "pending":
                     return
-                wh = self.db.get_webhook(webhook_id or str(row["webhook_id"]))
+                wh = self.webhooks.get_webhook(webhook_id or str(row["webhook_id"]))
                 if wh is None:
-                    self.db.update_delivery(
+                    self.deliveries.update_delivery(
                         delivery_id, status="failed", last_error="webhook kaydı bulunamadı", next_attempt_at=None
                     )
                     return
@@ -286,7 +292,7 @@ class WebhookDispatcher:
                     duration_ms,
                 )
                 if ok:
-                    self.db.update_delivery(
+                    self.deliveries.update_delivery(
                         delivery_id,
                         status="delivered",
                         attempts=attempt_no,
@@ -297,7 +303,7 @@ class WebhookDispatcher:
                     )
                     return
                 if attempt_no >= self.max_attempts:
-                    self.db.update_delivery(
+                    self.deliveries.update_delivery(
                         delivery_id,
                         status="failed",
                         attempts=attempt_no,
@@ -314,7 +320,7 @@ class WebhookDispatcher:
                     return
                 delay = self.retry_delays[min(attempt_no - 1, len(self.retry_delays) - 1)] if self.retry_delays else 0.0
                 next_at = datetime.now(timezone.utc) + timedelta(seconds=delay)
-                self.db.update_delivery(
+                self.deliveries.update_delivery(
                     delivery_id,
                     status="pending",
                     attempts=attempt_no,
@@ -335,7 +341,7 @@ class WebhookDispatcher:
         delivery_id = new_delivery_id()
         created_at = utc_now()
         payload = build_payload("webhook.test", delivery_id, None, created_at=created_at)
-        self.db.create_delivery(
+        self.deliveries.create_delivery(
             webhook_id=str(webhook["id"]),
             event="webhook.test",
             job_id=None,
@@ -349,7 +355,7 @@ class WebhookDispatcher:
             event="webhook.test",
             delivery_id=delivery_id,
         )
-        self.db.update_delivery(
+        self.deliveries.update_delivery(
             delivery_id,
             status="delivered" if ok else "failed",
             attempts=1,

@@ -25,26 +25,59 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import auth, features, models, upload_engine
-from .config import VERSION, Config, load_config
-from .db import Database, default_progress, utc_now
-from .errors import (
-    ALL_STATUSES,
-    TERMINAL_STATUSES,
-    ApiError,
-    error_envelope,
-    ok_envelope,
-    register_exception_handlers,
+from . import upload_engine
+from .api.schemas.album import AlbumRequest
+from .api.schemas.chat import (
+    ChatProfileEnvelope,
+    ChatsEnvelope,
+    MessagesEnvelope,
+    TopicDetailEnvelope,
+    TopicsEnvelope,
 )
-from .features import normalize_target
-from .paths import resolve_allowed_path, validate_dest_dir, validate_file_path, validate_thumbnail_path
+from .api.schemas.common import (
+    AccountProfileEnvelope,
+    AccountsEnvelope,
+    ErrorEnvelope,
+    HealthEnvelope,
+    JOB_ERROR_RESPONSES,
+)
+from .api.schemas.download import DownloadRequest
+from .api.schemas.forward import ForwardRequest
+from .api.schemas.job import JobEnvelope, JobsEnvelope, RetryRequest, WaitEnvelope
+from .api.schemas.message import MessageRequest
+from .api.schemas.precheck import PrecheckEnvelope, PrecheckRequest
+from .api.schemas.search import SearchEnvelope
+from .api.schemas.upload import UploadRequest
+from .api.schemas.webhook import (
+    WebhookCreateEnvelope,
+    WebhookCreateRequest,
+    WebhookDeliveriesEnvelope,
+    WebhookEnvelope,
+    WebhookListEnvelope,
+    WebhookTestEnvelope,
+    WebhookUpdateRequest,
+)
+from .app.error_handlers import register_exception_handlers
+from .config.settings import VERSION, Config, load_config
+from .domain.constants import ALL_STATUSES, TERMINAL_STATUSES
+from .domain.envelopes import error_envelope, ok_envelope
+from .domain.errors import ApiError
+from .domain.filenames import validate_download_filename
+from .domain.links import parse_message_link
+from .domain.targets import normalize_target
+from .domain.time import utc_now
+from .persistence.database import Database
+from .persistence.repositories import Repositories, default_progress
+from .security import auth, request_ids
+from .security.paths import resolve_allowed_path, validate_dest_dir, validate_file_path, validate_thumbnail_path
+from .services import precheck_service
 from .telegram_manager import TelegramManager
 from .webhooks import WebhookDispatcher, public_webhook
 from .worker import JobWorker
 
 logger = logging.getLogger("tgapi")
 
-_VALID_KINDS = ("upload", "send_message", "download")
+_VALID_KINDS = ("upload", "send_message", "download", "forward", "album")
 
 API_DESCRIPTION = """\
 Telegram kullanıcı hesabı için yüksek hızlı dosya yükleme + mesaj/sohbet yönetimi API'si.
@@ -89,9 +122,9 @@ def _ok(
     return JSONResponse(status_code=status_code, content=payload, headers=headers)
 
 
-def _components(request: Request) -> tuple[Config, Database, TelegramManager, JobWorker]:
+def _components(request: Request) -> tuple[Config, Repositories | None, TelegramManager, JobWorker]:
     state = request.app.state
-    return state.config, state.db, state.manager, state.worker
+    return state.config, state.repos, state.manager, state.worker
 
 
 def _request_hash(request_summary: dict[str, Any]) -> str:
@@ -118,7 +151,7 @@ def _validate_webhook_account(manager: TelegramManager, raw: Any) -> str | None:
 
 
 def _normalize_upload(
-    config: Config, manager: TelegramManager, account: str, body: models.UploadRequest
+    config: Config, manager: TelegramManager, account: str, body: UploadRequest
 ) -> tuple[dict[str, Any], str | None]:
     """Upload gövdesini normalize eder; `(request_summary, explicit_thumbnail_path)` döner.
 
@@ -181,24 +214,89 @@ def _normalize_upload(
     return request_summary, explicit_thumb
 
 
+def _normalize_album(
+    config: Config, account: str, body: AlbumRequest
+) -> tuple[dict[str, Any], list[tuple[int, str]]]:
+    """Albüm gövdesini normalize eder; `(request_summary, explicit_thumbnails)` döner.
+
+    Her öğe için `file_path`/`thumbnail` izinli kök kontrolünden (varlık kontrolü
+    olmadan; idempotency replay dosya silinmiş olsa bile çalışsın) geçirilir ve
+    varsayılanlar doldurulur. Varlık/dizin/boş dosya kontrolleri `create_album`
+    içinde idempotency sorgusundan sonra yapılır (upload ile aynı kalıp).
+    """
+    target = normalize_target(body.target)
+    topic = int(body.topic) if body.topic is not None else None
+    reply_to_message_id = int(body.reply_to_message_id) if body.reply_to_message_id is not None else None
+    concurrency = int(body.concurrency) if body.concurrency is not None else int(config.default_concurrency)
+    items: list[dict[str, Any]] = []
+    explicit_thumbs: list[tuple[int, str]] = []
+    for idx, item in enumerate(body.items):
+        resolved = resolve_allowed_path(
+            str(item.file_path),
+            config.allowed_roots,
+            field=f"items[{idx}].file_path",
+            require_exists=False,
+        )
+        thumb_raw = str(item.thumbnail if item.thumbnail is not None else "auto").strip()
+        if thumb_raw in ("auto", "none"):
+            thumb_norm = thumb_raw
+        else:
+            thumb_resolved = resolve_allowed_path(
+                thumb_raw,
+                config.allowed_roots,
+                field=f"items[{idx}].thumbnail",
+                require_exists=False,
+            )
+            thumb_norm = str(thumb_resolved)
+            explicit_thumbs.append((idx, thumb_norm))
+        items.append(
+            {
+                "file_path": str(resolved),
+                "caption": item.caption or "",
+                "parse_mode": item.parse_mode,
+                "as": item.as_mode,
+                "supports_streaming": bool(item.supports_streaming),
+                "thumbnail": thumb_norm,
+            }
+        )
+    request_summary: dict[str, Any] = {
+        "account": account,
+        "target": target,
+        "topic": topic,
+        "reply_to_message_id": reply_to_message_id,
+        "silent": bool(body.silent),
+        "part_size_kb": int(body.part_size_kb),
+        "concurrency": concurrency,
+        "items": items,
+    }
+    return request_summary, explicit_thumbs
+
+
 # --------------------------------------------------------------------------- yaşam döngüsü
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Uygulama başlangıcı: DB, manager, worker, restart kurtarma; kapanışta temiz durdurma."""
     _configure_logging()
     config: Config = app.state.config
-    db = Database(config.data_dir / "tgapi.sqlite3")
-    db.init()
+    database = Database(config.data_dir / "tgapi.sqlite3")
+    database.init()
+    repos = Repositories(database)
     manager = TelegramManager(config)
-    dispatcher = WebhookDispatcher(db)
-    worker = JobWorker(config, db, manager, on_job_terminal=dispatcher.notify_job_terminal)
-    app.state.db = db
+    dispatcher = WebhookDispatcher(repos.webhooks, repos.deliveries, repos.jobs)
+    worker = JobWorker(
+        config,
+        repos.jobs,
+        repos.upload_hashes,
+        manager,
+        on_job_terminal=dispatcher.notify_job_terminal,
+    )
+    app.state.repos = repos
     app.state.manager = manager
     app.state.worker = worker
     app.state.dispatcher = dispatcher
     app.state.started_at = time.time()
     try:
-        recovery = db.recover_on_startup()
+        recovery = repos.jobs.recover_on_startup()
         if recovery["recovered"]:
             logger.warning(
                 "Restart kurtarma: %d yarıda kalan job 'failed' + SERVER_RESTARTED yapıldı.",
@@ -229,11 +327,11 @@ async def lifespan(app: FastAPI):
             await manager.close_all()
         except Exception:  # noqa: BLE001
             logger.exception("Telegram istemcileri kapatılırken hata")
-        db.close()
+        database.close()
         app.state.worker = None
         app.state.manager = None
         app.state.dispatcher = None
-        app.state.db = None
+        app.state.repos = None
         logger.info("Kapanış tamamlandı.")
 
 
@@ -257,12 +355,14 @@ def create_app(config: Config | None = None) -> FastAPI:
             {"name": "chats", "description": "Sohbet/diyalog okuma"},
             {"name": "search", "description": "Tüm sohbetlerde/sohbet içinde arama (salt okunur)"},
             {"name": "downloads", "description": "Medya indirme job'ları"},
+            {"name": "forward", "description": "Mesaj iletme (forward) job'ları"},
+            {"name": "albums", "description": "Albüm / çoklu dosya (medya grubu) job'ları"},
             {"name": "webhooks", "description": "Webhook kayıtları, test ve teslimat geçmişi"},
             {"name": "events", "description": "Job olayları için SSE akışı"},
         ],
     )
     app.state.config = cfg
-    app.state.db = None
+    app.state.repos = None
     app.state.manager = None
     app.state.worker = None
     app.state.dispatcher = None
@@ -273,7 +373,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.middleware("http")
     async def request_id_middleware(request: Request, call_next: Any) -> Any:
         """`X-Request-ID` üretir/doğrular, yanıt başlığına yazar; beklenmedik hatayı zarflar."""
-        rid = auth.sanitize_request_id(request.headers.get("X-Request-ID")) or auth.generate_request_id()
+        rid = request_ids.sanitize_request_id(request.headers.get("X-Request-ID")) or request_ids.generate_request_id()
         request.state.request_id = rid
         try:
             response = await call_next(request)
@@ -298,13 +398,13 @@ def create_app(config: Config | None = None) -> FastAPI:
     # ------------------------------------------------------------------ health (anahtarsız)
     @app.get(
         "/v1/health",
-        response_model=models.HealthEnvelope,
+        response_model=HealthEnvelope,
         tags=["health"],
         summary="Sağlık durumu (API anahtarı gerekmez)",
     )
     async def health(request: Request) -> JSONResponse:
-        config, db, manager, _worker = _components(request)
-        counts = db.status_counts() if db is not None else {}
+        config, repos, manager, _worker = _components(request)
+        counts = repos.jobs.status_counts() if repos is not None else {}
         jobs = {
             "queued": int(counts.get("queued", 0)),
             "running": int(
@@ -334,25 +434,25 @@ def create_app(config: Config | None = None) -> FastAPI:
     # ------------------------------------------------------------------ accounts
     @router.get(
         "/accounts",
-        response_model=models.AccountsEnvelope,
+        response_model=AccountsEnvelope,
         tags=["accounts"],
         summary="Tanımlı hesapları listele",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def list_accounts(request: Request) -> JSONResponse:
-        _config, _db, manager, _worker = _components(request)
+        _config, _repos, manager, _worker = _components(request)
         items = manager.accounts_info()
         return _ok(request, {"items": items, "count": len(items)})
 
     @router.get(
         "/accounts/{account}",
-        response_model=models.AccountProfileEnvelope,
+        response_model=AccountProfileEnvelope,
         tags=["accounts"],
         summary="Hesap profili (bağlanır, get_me)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def get_account(account: str, request: Request) -> JSONResponse:
-        _config, _db, manager, _worker = _components(request)
+        _config, _repos, manager, _worker = _components(request)
         profile = await manager.profile(account)
         return _ok(request, profile)
 
@@ -360,16 +460,16 @@ def create_app(config: Config | None = None) -> FastAPI:
     @router.post(
         "/uploads",
         status_code=202,
-        response_model=models.JobEnvelope,
+        response_model=JobEnvelope,
         tags=["uploads"],
         summary="Upload job'ı oluştur (202; idempotent replay 200)",
         responses={
-            200: {"model": models.JobEnvelope, "description": "Idempotent replay: mevcut job (X-Idempotent-Replay: true)"},
-            **models.JOB_ERROR_RESPONSES,
+            200: {"model": JobEnvelope, "description": "Idempotent replay: mevcut job (X-Idempotent-Replay: true)"},
+            **JOB_ERROR_RESPONSES,
         },
     )
-    async def create_upload(body: models.UploadRequest, request: Request) -> JSONResponse:
-        config, db, manager, worker = _components(request)
+    async def create_upload(body: UploadRequest, request: Request) -> JSONResponse:
+        config, repos, manager, worker = _components(request)
         account = manager.default_account if body.account is None else body.account.strip()
         if not manager.is_known(account):
             raise ApiError(
@@ -384,12 +484,12 @@ def create_app(config: Config | None = None) -> FastAPI:
 
         # 1) Idempotency: aynı anahtar + aynı normalize gövde → mevcut job (200 replay).
         if key:
-            existing = db.find_idempotent(account, "upload", key)
+            existing = repos.jobs.find_idempotent(account, "upload", key)
             if existing is not None:
                 if existing["request_hash"] == req_hash:
                     return _ok(
                         request,
-                        db.public_job(existing),
+                        repos.jobs.public_job(existing),
                         status_code=200,
                         headers={"X-Idempotent-Replay": "true"},
                     )
@@ -444,9 +544,9 @@ def create_app(config: Config | None = None) -> FastAPI:
 
         # 4b) `precheck:true` (§14.2): job oluşturmadan önce mükerrer kontrol; eşleşme → 409.
         if req["precheck"] and not req["dry_run"]:
-            pre = await features.run_precheck(
+            pre = await precheck_service.run_precheck(
                 config=config,
-                db=db,
+                upload_hashes=repos.upload_hashes,
                 manager=manager,
                 account=account,
                 target=str(req["target"]),
@@ -473,7 +573,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
         # 5) Job'ı atomik oluştur (yarış durumunda idempotency tekrar uygulanır).
         progress = default_progress(size, part_count)
-        job, replayed = db.create_or_get_job(
+        job, replayed = repos.jobs.create_or_get_job(
             kind="upload",
             account=account,
             request=req,
@@ -482,7 +582,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             progress=progress,
         )
         if job is None:
-            existing = db.find_idempotent(account, "upload", key or "")
+            existing = repos.jobs.find_idempotent(account, "upload", key or "")
             raise ApiError(
                 "IDEMPOTENCY_CONFLICT",
                 f"'{key}' idempotency anahtarı farklı bir istekle daha önce kullanılmış.",
@@ -490,19 +590,19 @@ def create_app(config: Config | None = None) -> FastAPI:
                 details={"idempotency_key": key, "existing_job_id": existing["id"] if existing else None},
             )
         if replayed:
-            return _ok(request, db.public_job(job), status_code=200, headers={"X-Idempotent-Replay": "true"})
+            return _ok(request, repos.jobs.public_job(job), status_code=200, headers={"X-Idempotent-Replay": "true"})
         worker.submit(job)
-        return _ok(request, db.public_job(job), status_code=202)
+        return _ok(request, repos.jobs.public_job(job), status_code=202)
 
     @router.post(
         "/uploads/precheck",
-        response_model=models.PrecheckEnvelope,
+        response_model=PrecheckEnvelope,
         tags=["uploads"],
         summary="Mükerrer yükleme ön kontrolü (senkron, salt okunur; job oluşturmaz, mesaj göndermez)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
-    async def precheck_upload(body: models.PrecheckRequest, request: Request) -> JSONResponse:
-        config, db, manager, _worker = _components(request)
+    async def precheck_upload(body: PrecheckRequest, request: Request) -> JSONResponse:
+        config, repos, manager, _worker = _components(request)
         account = manager.default_account if body.account is None else body.account.strip()
         if not manager.is_known(account):
             raise ApiError(
@@ -512,9 +612,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                 details={"accounts": manager.account_ids()},
             )
         target = normalize_target(body.target)
-        data = await features.run_precheck(
+        data = await precheck_service.run_precheck(
             config=config,
-            db=db,
+            upload_hashes=repos.upload_hashes,
             manager=manager,
             account=account,
             target=target,
@@ -530,16 +630,16 @@ def create_app(config: Config | None = None) -> FastAPI:
     @router.post(
         "/messages",
         status_code=202,
-        response_model=models.JobEnvelope,
+        response_model=JobEnvelope,
         tags=["messages"],
         summary="Metin mesajı job'ı oluştur (202; idempotent replay 200)",
         responses={
-            200: {"model": models.JobEnvelope, "description": "Idempotent replay: mevcut job (X-Idempotent-Replay: true)"},
-            **models.JOB_ERROR_RESPONSES,
+            200: {"model": JobEnvelope, "description": "Idempotent replay: mevcut job (X-Idempotent-Replay: true)"},
+            **JOB_ERROR_RESPONSES,
         },
     )
-    async def create_message(body: models.MessageRequest, request: Request) -> JSONResponse:
-        _config, db, manager, worker = _components(request)
+    async def create_message(body: MessageRequest, request: Request) -> JSONResponse:
+        _config, repos, manager, worker = _components(request)
         account = manager.default_account if body.account is None else body.account.strip()
         if not manager.is_known(account):
             raise ApiError(
@@ -562,12 +662,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         key = body.idempotency_key
 
         if key:
-            existing = db.find_idempotent(account, "send_message", key)
+            existing = repos.jobs.find_idempotent(account, "send_message", key)
             if existing is not None:
                 if existing["request_hash"] == req_hash:
                     return _ok(
                         request,
-                        db.public_job(existing),
+                        repos.jobs.public_job(existing),
                         status_code=200,
                         headers={"X-Idempotent-Replay": "true"},
                     )
@@ -581,7 +681,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         # Hedefi şimdi çöz: geçersiz hedef 400 TARGET_INVALID; yetkisiz oturum 409.
         await manager.resolve_entity(account, target)
 
-        job, replayed = db.create_or_get_job(
+        job, replayed = repos.jobs.create_or_get_job(
             kind="send_message",
             account=account,
             request=req,
@@ -590,7 +690,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             progress=default_progress(),
         )
         if job is None:
-            existing = db.find_idempotent(account, "send_message", key or "")
+            existing = repos.jobs.find_idempotent(account, "send_message", key or "")
             raise ApiError(
                 "IDEMPOTENCY_CONFLICT",
                 f"'{key}' idempotency anahtarı farklı bir istekle daha önce kullanılmış.",
@@ -598,25 +698,25 @@ def create_app(config: Config | None = None) -> FastAPI:
                 details={"idempotency_key": key, "existing_job_id": existing["id"] if existing else None},
             )
         if replayed:
-            return _ok(request, db.public_job(job), status_code=200, headers={"X-Idempotent-Replay": "true"})
+            return _ok(request, repos.jobs.public_job(job), status_code=200, headers={"X-Idempotent-Replay": "true"})
         worker.submit(job)
-        return _ok(request, db.public_job(job), status_code=202)
+        return _ok(request, repos.jobs.public_job(job), status_code=202)
 
     # ------------------------------------------------------------------ downloads (§15)
     @router.post(
         "/downloads",
         status_code=202,
-        response_model=models.JobEnvelope,
+        response_model=JobEnvelope,
         tags=["downloads"],
         summary="Medya indirme job'ı oluştur (202; idempotent replay 200; `kind=download`, durum `downloading`)",
         responses={
-            200: {"model": models.JobEnvelope, "description": "Idempotent replay: mevcut job (X-Idempotent-Replay: true)"},
-            403: {"model": models.ErrorEnvelope, "description": "İzin verilmeyen yol (PATH_NOT_ALLOWED)"},
-            **models.JOB_ERROR_RESPONSES,
+            200: {"model": JobEnvelope, "description": "Idempotent replay: mevcut job (X-Idempotent-Replay: true)"},
+            403: {"model": ErrorEnvelope, "description": "İzin verilmeyen yol (PATH_NOT_ALLOWED)"},
+            **JOB_ERROR_RESPONSES,
         },
     )
-    async def create_download(body: models.DownloadRequest, request: Request) -> JSONResponse:
-        config, db, manager, worker = _components(request)
+    async def create_download(body: DownloadRequest, request: Request) -> JSONResponse:
+        config, repos, manager, worker = _components(request)
         account = manager.default_account if body.account is None else body.account.strip()
         if not manager.is_known(account):
             raise ApiError(
@@ -652,13 +752,13 @@ def create_app(config: Config | None = None) -> FastAPI:
             chat_target = normalize_target(chat)
             source_msg = int(msg_id)
         else:
-            parsed = features.parse_message_link(link)
+            parsed = parse_message_link(link)
             chat_target = parsed["chat"]
             source_msg = int(parsed["message_id"])
             source_topic = parsed["topic"]
 
         dest_dir = validate_dest_dir(body.dest_dir, config.allowed_roots, create=True)
-        filename = features.validate_download_filename(body.filename)
+        filename = validate_download_filename(body.filename)
         req: dict[str, Any] = {
             "account": account,
             "message_link": link,
@@ -672,12 +772,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         key = body.idempotency_key
 
         if key:
-            existing = db.find_idempotent(account, "download", key)
+            existing = repos.jobs.find_idempotent(account, "download", key)
             if existing is not None:
                 if existing["request_hash"] == req_hash:
                     return _ok(
                         request,
-                        db.public_job(existing),
+                        repos.jobs.public_job(existing),
                         status_code=200,
                         headers={"X-Idempotent-Replay": "true"},
                     )
@@ -688,7 +788,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                     details={"idempotency_key": key, "existing_job_id": existing["id"]},
                 )
 
-        job, replayed = db.create_or_get_job(
+        job, replayed = repos.jobs.create_or_get_job(
             kind="download",
             account=account,
             request=req,
@@ -697,7 +797,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             progress=default_progress(),
         )
         if job is None:
-            existing = db.find_idempotent(account, "download", key or "")
+            existing = repos.jobs.find_idempotent(account, "download", key or "")
             raise ApiError(
                 "IDEMPOTENCY_CONFLICT",
                 f"'{key}' idempotency anahtarı farklı bir istekle daha önce kullanılmış.",
@@ -705,27 +805,251 @@ def create_app(config: Config | None = None) -> FastAPI:
                 details={"idempotency_key": key, "existing_job_id": existing["id"] if existing else None},
             )
         if replayed:
-            return _ok(request, db.public_job(job), status_code=200, headers={"X-Idempotent-Replay": "true"})
+            return _ok(request, repos.jobs.public_job(job), status_code=200, headers={"X-Idempotent-Replay": "true"})
         worker.submit(job)
-        return _ok(request, db.public_job(job), status_code=202)
+        return _ok(request, repos.jobs.public_job(job), status_code=202)
+
+    # ------------------------------------------------------------------ forward (§18)
+    @router.post(
+        "/forward",
+        status_code=202,
+        response_model=JobEnvelope,
+        tags=["forward"],
+        summary="Mesajı Telegram forward'ı olarak ilet (202; idempotent replay 200; `kind=forward`)",
+        responses={
+            200: {"model": JobEnvelope, "description": "Idempotent replay: mevcut job (X-Idempotent-Replay: true)"},
+            **JOB_ERROR_RESPONSES,
+        },
+    )
+    async def create_forward(body: ForwardRequest, request: Request) -> JSONResponse:
+        _config, repos, manager, worker = _components(request)
+        account = manager.default_account if body.account is None else body.account.strip()
+        if not manager.is_known(account):
+            raise ApiError(
+                "ACCOUNT_UNKNOWN",
+                f"Bilinmeyen hesap: {account!r}. Tanımlı hesaplar: {', '.join(manager.account_ids())}",
+                404,
+                details={"accounts": manager.account_ids()},
+            )
+
+        link = (body.message_link or "").strip() or None
+        chat = (body.chat or "").strip() or None
+        msg_id = body.message_id
+        if link is not None and (chat is not None or msg_id is not None):
+            raise ApiError(
+                "VALIDATION_ERROR",
+                "Kaynak için ya `message_link` ya da `chat`+`message_id` verin; ikisi birlikte kullanılamaz.",
+                422,
+                details={"fields": ["message_link", "chat", "message_id"]},
+            )
+        source_topic: int | None = None
+        if link is None:
+            if chat is None and msg_id is None:
+                raise ApiError(
+                    "VALIDATION_ERROR",
+                    "Kaynak gerekli: `message_link` veya `chat`+`message_id`.",
+                    422,
+                    details={"fields": ["message_link", "chat", "message_id"]},
+                )
+            if chat is None:
+                raise ApiError("VALIDATION_ERROR", "`chat` zorunlu (`message_id` ile birlikte).", 422, details={"field": "chat"})
+            if msg_id is None:
+                raise ApiError("VALIDATION_ERROR", "`message_id` zorunlu (`chat` ile birlikte).", 422, details={"field": "message_id"})
+            chat_target = normalize_target(chat)
+            source_msg = int(msg_id)
+        else:
+            parsed = parse_message_link(link)
+            chat_target = parsed["chat"]
+            source_msg = int(parsed["message_id"])
+            source_topic = parsed["topic"]
+
+        target = normalize_target(body.target)
+        req: dict[str, Any] = {
+            "account": account,
+            "message_link": link,
+            "chat": chat_target,
+            "message_id": source_msg,
+            "source_topic": source_topic,
+            "target": target,
+            "topic": int(body.topic) if body.topic is not None else None,
+            "hide_author": bool(body.hide_author),
+            "drop_media_captions": bool(body.drop_media_captions),
+        }
+        req_hash = _request_hash(req)
+        key = body.idempotency_key
+
+        if key:
+            existing = repos.jobs.find_idempotent(account, "forward", key)
+            if existing is not None:
+                if existing["request_hash"] == req_hash:
+                    return _ok(
+                        request,
+                        repos.jobs.public_job(existing),
+                        status_code=200,
+                        headers={"X-Idempotent-Replay": "true"},
+                    )
+                raise ApiError(
+                    "IDEMPOTENCY_CONFLICT",
+                    f"'{key}' idempotency anahtarı farklı bir istekle daha önce kullanılmış.",
+                    409,
+                    details={"idempotency_key": key, "existing_job_id": existing["id"]},
+                )
+
+        # Hedefi şimdi çöz: geçersiz hedef 400 TARGET_INVALID; yetkisiz oturum 409.
+        await manager.resolve_entity(account, target)
+
+        job, replayed = repos.jobs.create_or_get_job(
+            kind="forward",
+            account=account,
+            request=req,
+            request_hash=req_hash,
+            idempotency_key=key,
+            progress=default_progress(),
+        )
+        if job is None:
+            existing = repos.jobs.find_idempotent(account, "forward", key or "")
+            raise ApiError(
+                "IDEMPOTENCY_CONFLICT",
+                f"'{key}' idempotency anahtarı farklı bir istekle daha önce kullanılmış.",
+                409,
+                details={"idempotency_key": key, "existing_job_id": existing["id"] if existing else None},
+            )
+        if replayed:
+            return _ok(request, repos.jobs.public_job(job), status_code=200, headers={"X-Idempotent-Replay": "true"})
+        worker.submit(job)
+        return _ok(request, repos.jobs.public_job(job), status_code=202)
+
+    # ------------------------------------------------------------------ albums (§19)
+    @router.post(
+        "/albums",
+        status_code=202,
+        response_model=JobEnvelope,
+        tags=["albums"],
+        summary="Albüm / çoklu dosya gönder (1..10 öğe; aynı medya sınıfı tek grupta birleşir, karışık sınıf ayrı ardışık koşulara bölünür (§19.1); 202; idempotent replay 200; `kind=album`)",
+        responses={
+            200: {"model": JobEnvelope, "description": "Idempotent replay: mevcut job (X-Idempotent-Replay: true)"},
+            **JOB_ERROR_RESPONSES,
+        },
+    )
+    async def create_album(body: AlbumRequest, request: Request) -> JSONResponse:
+        config, repos, manager, worker = _components(request)
+        account = manager.default_account if body.account is None else body.account.strip()
+        if not manager.is_known(account):
+            raise ApiError(
+                "ACCOUNT_UNKNOWN",
+                f"Bilinmeyen hesap: {account!r}. Tanımlı hesaplar: {', '.join(manager.account_ids())}",
+                404,
+                details={"accounts": manager.account_ids()},
+            )
+        req, explicit_thumbs = _normalize_album(config, account, body)
+        req_hash = _request_hash(req)
+        key = body.idempotency_key
+
+        # 1) Idempotency: aynı anahtar + aynı normalize gövde → mevcut job (200 replay).
+        if key:
+            existing = repos.jobs.find_idempotent(account, "album", key)
+            if existing is not None:
+                if existing["request_hash"] == req_hash:
+                    return _ok(
+                        request,
+                        repos.jobs.public_job(existing),
+                        status_code=200,
+                        headers={"X-Idempotent-Replay": "true"},
+                    )
+                raise ApiError(
+                    "IDEMPOTENCY_CONFLICT",
+                    f"'{key}' idempotency anahtarı farklı bir istekle daha önce kullanılmış.",
+                    409,
+                    details={"idempotency_key": key, "existing_job_id": existing["id"]},
+                )
+
+        # 2) Dosya doğrulama (varlık, dizin, boş) + açık kapak dosyaları.
+        paths = [validate_file_path(str(item["file_path"]), config.allowed_roots) for item in req["items"]]
+        for _idx, thumb_path in explicit_thumbs:
+            validate_thumbnail_path(thumb_path, config.allowed_roots)
+        part_size_kb = int(req["part_size_kb"])
+        part_size = part_size_kb * 1024
+        sizes = [path.stat().st_size for path in paths]
+        part_counts = [(size + part_size - 1) // part_size for size in sizes]
+        # `as=video` için ffprobe zorunlu: geçersizse job oluşturmadan 400 dön (upload kalıbı).
+        for idx, (item, path) in enumerate(zip(req["items"], paths)):
+            if item["as"] == "video" and upload_engine.probe_video(path) is None:
+                raise ApiError(
+                    "VIDEO_METADATA_FAILED",
+                    f"Video meta verisi okunamadı (ffprobe başarısız): {path.name} (items[{idx}]). "
+                    "'as=video' için geçerli bir video dosyası gerekli; 'as=auto' veya 'as=document' deneyin.",
+                    400,
+                    details={"file": path.name, "as": "video", "index": idx},
+                )
+
+        # 3) Hesap profili (bağlan + get_me) → max_parts; yetkisizse ACCOUNT_NOT_AUTHORIZED.
+        profile = await manager.profile(account)
+        max_parts = int(profile["max_parts"])
+        for idx, (size, part_count) in enumerate(zip(sizes, part_counts)):
+            if part_count > max_parts:
+                max_bytes = max_parts * part_size
+                raise ApiError(
+                    "FILE_TOO_LARGE",
+                    f"Dosya çok büyük: items[{idx}] {part_count} parça > {max_parts} parça sınırı "
+                    f"({account} hesabı: {'premium' if profile['premium'] else 'non-premium (4000 parça)'}; "
+                    f"{part_size_kb} KB parça ile en fazla {max_bytes} bayt / {max_bytes // 1048576} MiB).",
+                    400,
+                    details={
+                        "index": idx,
+                        "file": paths[idx].name,
+                        "size": int(size),
+                        "part_count": int(part_count),
+                        "max_parts": max_parts,
+                        "part_size_kb": part_size_kb,
+                        "max_file_bytes": max_bytes,
+                        "premium": bool(profile["premium"]),
+                        "account": account,
+                    },
+                )
+
+        # 4) Hedefi şimdi çöz (geçersizse 400 TARGET_INVALID; yetkisiz oturum 409; job oluşmaz).
+        await manager.resolve_entity(account, req["target"])
+
+        # 5) Job'ı atomik oluştur (yarış durumunda idempotency tekrar uygulanır).
+        progress = default_progress(sum(sizes), sum(part_counts))
+        job, replayed = repos.jobs.create_or_get_job(
+            kind="album",
+            account=account,
+            request=req,
+            request_hash=req_hash,
+            idempotency_key=key,
+            progress=progress,
+        )
+        if job is None:
+            existing = repos.jobs.find_idempotent(account, "album", key or "")
+            raise ApiError(
+                "IDEMPOTENCY_CONFLICT",
+                f"'{key}' idempotency anahtarı farklı bir istekle daha önce kullanılmış.",
+                409,
+                details={"idempotency_key": key, "existing_job_id": existing["id"] if existing else None},
+            )
+        if replayed:
+            return _ok(request, repos.jobs.public_job(job), status_code=200, headers={"X-Idempotent-Replay": "true"})
+        worker.submit(job)
+        return _ok(request, repos.jobs.public_job(job), status_code=202)
 
     # ------------------------------------------------------------------ jobs
     @router.get(
         "/jobs",
-        response_model=models.JobsEnvelope,
+        response_model=JobsEnvelope,
         tags=["jobs"],
         summary="Job'ları listele (filtre: account, status, kind, limit, offset)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def list_jobs(
         request: Request,
         account: str | None = Query(default=None, description="Hesap id'si filtresi."),
         status: str | None = Query(default=None, description="Durum filtresi: queued|running|uploading|sending|done|failed|canceled."),
-        kind: str | None = Query(default=None, description="Tür filtresi: upload|send_message."),
+        kind: str | None = Query(default=None, description="Tür filtresi: upload|send_message|download|forward|album."),
         limit: int = Query(default=20, ge=1, le=100),
         offset: int = Query(default=0, ge=0),
     ) -> JSONResponse:
-        _config, db, _manager, _worker = _components(request)
+        _config, repos, _manager, _worker = _components(request)
         if status is not None and status not in ALL_STATUSES:
             raise ApiError(
                 "VALIDATION_ERROR",
@@ -741,11 +1065,11 @@ def create_app(config: Config | None = None) -> FastAPI:
                 details={"field": "kind", "allowed": list(_VALID_KINDS)},
             )
         account_filter = account.strip() if account and account.strip() else None
-        items, total = db.list_jobs(account=account_filter, status=status, kind=kind, limit=limit, offset=offset)
+        items, total = repos.jobs.list_jobs(account=account_filter, status=status, kind=kind, limit=limit, offset=offset)
         return _ok(
             request,
             {
-                "items": [db.public_job(job) for job in items],
+                "items": [repos.jobs.public_job(job) for job in items],
                 "count": len(items),
                 "total": total,
                 "limit": limit,
@@ -755,79 +1079,79 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @router.get(
         "/jobs/{job_id}",
-        response_model=models.JobEnvelope,
+        response_model=JobEnvelope,
         tags=["jobs"],
         summary="Job durumunu getir",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def get_job(job_id: str, request: Request) -> JSONResponse:
-        _config, db, _manager, _worker = _components(request)
-        job = db.get_job(job_id)
+        _config, repos, _manager, _worker = _components(request)
+        job = repos.jobs.get_job(job_id)
         if job is None:
             raise ApiError("NOT_FOUND", f"Job bulunamadı: {job_id}", 404, details={"job_id": job_id})
-        return _ok(request, db.public_job(job))
+        return _ok(request, repos.jobs.public_job(job))
 
     @router.get(
         "/jobs/{job_id}/wait",
-        response_model=models.WaitEnvelope,
+        response_model=WaitEnvelope,
         tags=["jobs"],
         summary="Job terminal olana kadar bekle (timeout işi başarısız yapmaz)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def wait_job(
         job_id: str,
         request: Request,
         timeout_seconds: float = Query(default=60.0, ge=0, le=600, description="0..600 sn; varsayılan 60."),
     ) -> JSONResponse:
-        _config, _db, _manager, worker = _components(request)
+        _config, _repos, _manager, worker = _components(request)
         result = await worker.wait(job_id, timeout_seconds=timeout_seconds)
         return _ok(
             request,
-            {"job": _db.public_job(result["job"]), "timed_out": bool(result["timed_out"])},
+            {"job": _repos.jobs.public_job(result["job"]), "timed_out": bool(result["timed_out"])},
         )
 
     @router.post(
         "/jobs/{job_id}/cancel",
-        response_model=models.JobEnvelope,
+        response_model=JobEnvelope,
         tags=["jobs"],
         summary="Job'ı iptal et (queued → anında; aktif → parça bitince; mesaj gönderilmez)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def cancel_job(job_id: str, request: Request) -> JSONResponse:
-        _config, db, _manager, worker = _components(request)
+        _config, repos, _manager, worker = _components(request)
         job = await worker.cancel(job_id)
-        return _ok(request, db.public_job(job), status_code=200)
+        return _ok(request, repos.jobs.public_job(job), status_code=200)
 
     @router.post(
         "/jobs/{job_id}/retry",
         status_code=202,
-        response_model=models.JobEnvelope,
+        response_model=JobEnvelope,
         tags=["jobs"],
         summary="failed/canceled job için aynı istekle yeni job oluştur",
         responses={
-            200: {"model": models.JobEnvelope, "description": "Idempotent replay: mevcut retry job'ı"},
-            **models.JOB_ERROR_RESPONSES,
+            200: {"model": JobEnvelope, "description": "Idempotent replay: mevcut retry job'ı"},
+            **JOB_ERROR_RESPONSES,
         },
     )
     async def retry_job(
         job_id: str,
         request: Request,
-        body: models.RetryRequest | None = Body(default=None),
+        body: RetryRequest | None = Body(default=None),
     ) -> JSONResponse:
-        _config, db, _manager, worker = _components(request)
+        _config, repos, _manager, worker = _components(request)
         idempotency_key = body.idempotency_key if body is not None else None
         job, replayed = await worker.retry(job_id, idempotency_key=idempotency_key)
         if replayed:
-            return _ok(request, db.public_job(job), status_code=200, headers={"X-Idempotent-Replay": "true"})
-        return _ok(request, db.public_job(job), status_code=202)
+            return _ok(request, repos.jobs.public_job(job), status_code=200, headers={"X-Idempotent-Replay": "true"})
+        return _ok(request, repos.jobs.public_job(job), status_code=202)
 
     # ------------------------------------------------------------------ chats
     @router.get(
         "/chats",
-        response_model=models.ChatsEnvelope,
+        response_model=ChatsEnvelope,
         tags=["chats"],
         summary="Diyalog listesi (limit 1..100, vars. 30; query başlık/kullanıcıadı filtresi)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def list_chats(
         request: Request,
@@ -835,24 +1159,24 @@ def create_app(config: Config | None = None) -> FastAPI:
         limit: int = Query(default=30, ge=1, le=100),
         query: str | None = Query(default=None, description="Başlık/kullanıcıadı içinde arama."),
     ) -> JSONResponse:
-        _config, _db, manager, _worker = _components(request)
+        _config, _repos, manager, _worker = _components(request)
         account_id = (account.strip() if account else "") or manager.default_account
         items = await manager.get_dialogs(account_id, limit=limit, query=query)
         return _ok(request, {"items": items, "count": len(items)})
 
     @router.get(
         "/chats/{chat}",
-        response_model=models.ChatProfileEnvelope,
+        response_model=ChatProfileEnvelope,
         tags=["chats"],
         summary="Sohbeti çözümle (ID, @kullanıcıadı veya 'me')",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def get_chat(
         chat: str,
         request: Request,
         account: str | None = Query(default=None, description="Hesap id'si; yoksa varsayılan hesap."),
     ) -> JSONResponse:
-        _config, _db, manager, _worker = _components(request)
+        _config, _repos, manager, _worker = _components(request)
         account_id = (account.strip() if account else "") or manager.default_account
         data = await manager.get_chat(account_id, chat)
         return _ok(request, data)
@@ -860,10 +1184,10 @@ def create_app(config: Config | None = None) -> FastAPI:
     # ------------------------------------------------------------------ forum konuları (topic)
     @router.get(
         "/chats/{chat}/topics",
-        response_model=models.TopicsEnvelope,
+        response_model=TopicsEnvelope,
         tags=["chats"],
         summary="Forum grubunun konularını listele (salt okunur; limit 1..100, vars. 50)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def list_topics(
         chat: str,
@@ -872,17 +1196,17 @@ def create_app(config: Config | None = None) -> FastAPI:
         limit: int = Query(default=50, ge=1, le=100, description="Konu sayısı (1..100)."),
         q: str | None = Query(default=None, description="Konu başlığı araması; boşsa yok."),
     ) -> JSONResponse:
-        _config, _db, manager, _worker = _components(request)
+        _config, _repos, manager, _worker = _components(request)
         account_id = (account.strip() if account else "") or manager.default_account
         data = await manager.get_forum_topics(account_id, chat, limit=limit, q=q)
         return _ok(request, data)
 
     @router.get(
         "/chats/{chat}/topics/{topic_id}",
-        response_model=models.TopicDetailEnvelope,
+        response_model=TopicDetailEnvelope,
         tags=["chats"],
         summary="Forum grubunda tek konuyu getir (salt okunur; topic_id >= 1)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def get_topic(
         chat: str,
@@ -890,7 +1214,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         topic_id: int = Path(..., ge=1, description="Forum konusu (topic) ID'si; >= 1."),
         account: str | None = Query(default=None, description="Hesap id'si; yoksa varsayılan hesap."),
     ) -> JSONResponse:
-        _config, _db, manager, _worker = _components(request)
+        _config, _repos, manager, _worker = _components(request)
         account_id = (account.strip() if account else "") or manager.default_account
         data = await manager.get_forum_topic(account_id, chat, topic_id)
         return _ok(request, data)
@@ -898,10 +1222,10 @@ def create_app(config: Config | None = None) -> FastAPI:
     # ------------------------------------------------------------------ messages (GET)
     @router.get(
         "/messages",
-        response_model=models.MessagesEnvelope,
+        response_model=MessagesEnvelope,
         tags=["messages"],
         summary="Sohbet mesajlarını listele (salt okunur; limit 1..100, vars. 20)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def list_messages(
         request: Request,
@@ -915,7 +1239,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             description="Forum konusu (topic) ID'si; verilirse yalnız o konunun mesajları döner (sohbet forum grubu olmalı).",
         ),
     ) -> JSONResponse:
-        _config, _db, manager, _worker = _components(request)
+        _config, _repos, manager, _worker = _components(request)
         account_id = (account.strip() if account else "") or manager.default_account
         items = await manager.get_messages(
             account_id, chat, limit=limit, offset_id=offset_id, topic=topic
@@ -925,10 +1249,10 @@ def create_app(config: Config | None = None) -> FastAPI:
     # ------------------------------------------------------------------ arama (§13)
     @router.get(
         "/search",
-        response_model=models.SearchEnvelope,
+        response_model=SearchEnvelope,
         tags=["search"],
         summary="Mesaj ara: global (tüm sohbetler), sohbet içi veya forum konusu içi (salt okunur)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def search_messages(
         request: Request,
@@ -939,7 +1263,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         limit: int = Query(default=20, ge=1, le=100, description="Sonuç sayısı (1..100)."),
         offset_id: int = Query(default=0, ge=0, description="Chat aramasında bu mesaj ID'sinden daha eski sonuçlar."),
     ) -> JSONResponse:
-        _config, _db, manager, _worker = _components(request)
+        _config, _repos, manager, _worker = _components(request)
         account_id = (account.strip() if account else "") or manager.default_account
         query = q.strip()
         if not query:
@@ -966,17 +1290,17 @@ def create_app(config: Config | None = None) -> FastAPI:
     @router.post(
         "/webhooks",
         status_code=201,
-        response_model=models.WebhookCreateEnvelope,
+        response_model=WebhookCreateEnvelope,
         tags=["webhooks"],
         summary="Webhook kaydı oluştur (201; `secret` yalnız bu yanıtta düz döner; DELETE ucu yok)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
-    async def create_webhook(body: models.WebhookCreateRequest, request: Request) -> JSONResponse:
-        _config, db, manager, _worker = _components(request)
+    async def create_webhook(body: WebhookCreateRequest, request: Request) -> JSONResponse:
+        _config, repos, manager, _worker = _components(request)
         account = _validate_webhook_account(manager, body.account)
         events = list(dict.fromkeys(body.events))
         secret = body.secret if body.secret is not None else secrets.token_hex(24)
-        row = db.create_webhook(
+        row = repos.webhooks.create_webhook(
             url=body.url,
             events=events,
             account=account,
@@ -987,40 +1311,40 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @router.get(
         "/webhooks",
-        response_model=models.WebhookListEnvelope,
+        response_model=WebhookListEnvelope,
         tags=["webhooks"],
         summary="Webhook'ları listele (secret gizli; `secret_set: true`)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def list_webhooks(request: Request) -> JSONResponse:
-        _config, db, _manager, _worker = _components(request)
-        items = [public_webhook(row) for row in db.list_webhooks()]
+        _config, repos, _manager, _worker = _components(request)
+        items = [public_webhook(row) for row in repos.webhooks.list_webhooks()]
         return _ok(request, {"items": items, "count": len(items)})
 
     @router.get(
         "/webhooks/{webhook_id}",
-        response_model=models.WebhookEnvelope,
+        response_model=WebhookEnvelope,
         tags=["webhooks"],
         summary="Tek webhook getir (secret gizli)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def get_webhook(webhook_id: str, request: Request) -> JSONResponse:
-        _config, db, _manager, _worker = _components(request)
-        row = db.get_webhook(webhook_id)
+        _config, repos, _manager, _worker = _components(request)
+        row = repos.webhooks.get_webhook(webhook_id)
         if row is None:
             raise ApiError("NOT_FOUND", f"Webhook bulunamadı: {webhook_id}", 404, details={"webhook_id": webhook_id})
         return _ok(request, public_webhook(row))
 
     @router.patch(
         "/webhooks/{webhook_id}",
-        response_model=models.WebhookEnvelope,
+        response_model=WebhookEnvelope,
         tags=["webhooks"],
         summary="Webhook güncelle (url/events/secret/account/enabled; `enabled:false` = devre dışı; DELETE yok)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
-    async def update_webhook(webhook_id: str, body: models.WebhookUpdateRequest, request: Request) -> JSONResponse:
-        _config, db, manager, _worker = _components(request)
-        row = db.get_webhook(webhook_id)
+    async def update_webhook(webhook_id: str, body: WebhookUpdateRequest, request: Request) -> JSONResponse:
+        _config, repos, manager, _worker = _components(request)
+        row = repos.webhooks.get_webhook(webhook_id)
         if row is None:
             raise ApiError("NOT_FOUND", f"Webhook bulunamadı: {webhook_id}", 404, details={"webhook_id": webhook_id})
         fields = set(body.model_fields_set)
@@ -1050,46 +1374,46 @@ def create_app(config: Config | None = None) -> FastAPI:
                 updates["enabled"] = bool(value)
             else:
                 updates[field] = value
-        updated = db.update_webhook(webhook_id, updates)
+        updated = repos.webhooks.update_webhook(webhook_id, updates)
         if updated is None:
             raise ApiError("NOT_FOUND", f"Webhook bulunamadı: {webhook_id}", 404, details={"webhook_id": webhook_id})
         return _ok(request, public_webhook(updated))
 
     @router.post(
         "/webhooks/{webhook_id}/test",
-        response_model=models.WebhookTestEnvelope,
+        response_model=WebhookTestEnvelope,
         tags=["webhooks"],
         summary="Kayıtlı URL'ye `webhook.test` POST'u at (tek deneme, 5 sn timeout; başarısız olsa da 200 + `delivered:false`)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def test_webhook(webhook_id: str, request: Request) -> JSONResponse:
-        _config, db, _manager, _worker = _components(request)
-        row = db.get_webhook(webhook_id)
+        _config, repos, _manager, _worker = _components(request)
+        row = repos.webhooks.get_webhook(webhook_id)
         if row is None:
             raise ApiError("NOT_FOUND", f"Webhook bulunamadı: {webhook_id}", 404, details={"webhook_id": webhook_id})
         dispatcher = getattr(request.app.state, "dispatcher", None)
         if dispatcher is None:
-            dispatcher = WebhookDispatcher(db)
+            dispatcher = WebhookDispatcher(repos.webhooks, repos.deliveries, repos.jobs)
         data = await dispatcher.test_webhook(row)
         return _ok(request, data)
 
     @router.get(
         "/webhooks/{webhook_id}/deliveries",
-        response_model=models.WebhookDeliveriesEnvelope,
+        response_model=WebhookDeliveriesEnvelope,
         tags=["webhooks"],
         summary="Webhook teslimat geçmişi (yeni → eski; limit 1..100, vars. 20)",
-        responses=models.JOB_ERROR_RESPONSES,
+        responses=JOB_ERROR_RESPONSES,
     )
     async def list_webhook_deliveries(
         webhook_id: str,
         request: Request,
         limit: int = Query(default=20, ge=1, le=100, description="Teslimat sayısı (1..100)."),
     ) -> JSONResponse:
-        _config, db, _manager, _worker = _components(request)
-        row = db.get_webhook(webhook_id)
+        _config, repos, _manager, _worker = _components(request)
+        row = repos.webhooks.get_webhook(webhook_id)
         if row is None:
             raise ApiError("NOT_FOUND", f"Webhook bulunamadı: {webhook_id}", 404, details={"webhook_id": webhook_id})
-        items = db.list_deliveries(webhook_id, limit=limit)
+        items = repos.deliveries.list_deliveries(webhook_id, limit=limit)
         return _ok(request, {"items": items, "count": len(items)})
 
     # ------------------------------------------------------------------ SSE (§16.3)
@@ -1112,7 +1436,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                     }
                 },
             },
-            **{code: spec for code, spec in models.JOB_ERROR_RESPONSES.items()},
+            **{code: spec for code, spec in JOB_ERROR_RESPONSES.items()},
         },
     )
     async def job_events(
@@ -1120,8 +1444,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         request: Request,
         timeout_seconds: int = Query(default=120, ge=1, le=300, description="Akış süresi (1..300 sn; vars. 120)."),
     ) -> StreamingResponse:
-        _config, db, _manager, _worker = _components(request)
-        initial = db.get_job(job_id)
+        _config, repos, _manager, _worker = _components(request)
+        initial = repos.jobs.get_job(job_id)
         if initial is None:
             raise ApiError("NOT_FOUND", f"Job bulunamadı: {job_id}", 404, details={"job_id": job_id})
 
@@ -1130,9 +1454,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             started = loop.time()
             last_ping = started
             last_sig: str | None = None
-            current = db.get_job(job_id)
+            current = repos.jobs.get_job(job_id)
             while current is not None:
-                public = db.public_job(current) or {}
+                public = repos.jobs.public_job(current) or {}
                 public_json = json.dumps(public, ensure_ascii=False, separators=(",", ":"))
                 if public_json != last_sig:
                     last_sig = public_json
@@ -1159,7 +1483,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                     yield ": ping\n\n"
                 remaining = max(0.05, min(0.2, timeout_seconds - elapsed))
                 await asyncio.sleep(remaining)
-                current = db.get_job(job_id)
+                current = repos.jobs.get_job(job_id)
 
         headers = {
             "Cache-Control": "no-cache",

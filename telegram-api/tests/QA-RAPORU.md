@@ -12,7 +12,7 @@
 
 | Bileşen | Değer |
 |---|---|
-| Çalışma dizini | `~/tg-ai-panel/telegram-api` |
+| Çalışma dizini | `/home/claudecodexsever/Projeler/3/telegram-api` |
 | API | `http://127.0.0.1:8099` (backend'in bıraktığı sunucu; QA yeni sunucu başlatmadı) |
 | Sunucu PID | `1261844` (`data/server.pid`), son restart 02:11:50 (backend, `worker.py` düzeltmesi için) |
 | API anahtarı | `.env` → `TGAPI_API_KEY` (raporda paylaşılmaz; testler env veya `.env`'den okur) |
@@ -23,7 +23,7 @@
 | Paketler | fastapi 0.162.5, uvicorn 0.54.0, telethon 1.46.0, cryptg (etkin; `health.aes_backend="cryptg"`), httpx 0.29.0, pytest 9.2.0 |
 | Medya araçları | ffmpeg / ffprobe 4.4.2 (küçük mp4 üretimi + video metadata/kapak) |
 | OS | Linux 5.15.0-203-generic |
-| İzinli kökler | `TGAPI_ALLOWED_ROOTS=/home/kullanici:/tmp`; büyük test dosyaları `/tmp/tgapi_qa_<token>/` altında sparse üretildi, koşu sonunda silindi |
+| İzinli kökler | `TGAPI_ALLOWED_ROOTS=/home/claudecodexsever:/tmp`; büyük test dosyaları `/tmp/tgapi_qa_<token>/` altında sparse üretildi, koşu sonunda silindi |
 | DB | `data/tgapi.sqlite3` (SQLite/WAL); `data/server.log` |
 
 Sunucu durumu (rapor sonu): `/v1/health` 200, `status=ok`, `version=0.1.0`, `aes_backend=cryptg`, `uptime_s≈483`, `jobs={queued:0, running:0, done:154, failed:7, canceled:33}` (bu sayılar backend smoke + QA + api-docs dry-run koşularının toplamı; QA'nın `qa0216` token'lı job sayısı 119).
@@ -33,7 +33,7 @@ Sunucu durumu (rapor sonu): `/v1/health` 200, `status=ok`, `version=0.1.0`, `aes
 ## 2. Çalıştırma
 
 ```bash
-cd ~/tg-ai-panel/telegram-api
+cd /home/claudecodexsever/Projeler/3/telegram-api
 .venv/bin/python -m pytest tests -q
 ```
 

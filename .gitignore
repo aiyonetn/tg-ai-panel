@@ -1,0 +1,27 @@
+# Secrets and local runtime
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+*.session
+**/*.session
+**/.hesap_ekle.json
+telegram-api/config/accounts.json
+telegram-api/data/
+telegram-api/tests/logs/
+telegram-api/.ai_edit_probe.txt
+
+# Research/test logs and backups
+arastirma/*.log
+*.bak-*
+
+# Python / tooling caches
+.venv/
+**/.venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+**/.pytest_cache/

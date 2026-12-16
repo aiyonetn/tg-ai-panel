@@ -23,7 +23,7 @@ Kapsam:
   `verification.size_ok`; ikinci indirme `ad (1).ext` soneki + ilk dosya korunur;
   `NO_MEDIA` (metin mesajı) ve `MESSAGE_NOT_FOUND`; idempotency replay 200 +
   conflict 409; `kind=download` listesi; `message_link` büyük video
-  (`https://t.me/c/1234567001/256`) başlat + `downloading` sırasında cancel →
+  (`https://t.me/c/3930719892/256`) başlat + `downloading` sırasında cancel →
   `canceled`, `.part` temizlenir, hedef dosya oluşmaz; `LINK_INVALID`,
   `PATH_NOT_ALLOWED`, `DEST_INVALID`, `filename` 422, auth 401.
 
@@ -50,10 +50,10 @@ from qa_helpers import assert_error, assert_ok, unique_id, wait_job
 
 pytestmark = [pytest.mark.integration]
 
-RS_CHAT = "-1001234567001"   # Regular Show (forum)
+RS_CHAT = "-1003930719892"   # Regular Show (forum)
 RS_TOPIC = 180               # 🎬 Sezon 07; top_message = 256
-AT_CHAT = "-1001234567003"   # Adventure Time (forum)
-NON_FORUM_CHAT = "-1001234567002"
+AT_CHAT = "-1004499591562"   # Adventure Time (forum)
+NON_FORUM_CHAT = "-1004394009245"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -654,7 +654,7 @@ def test_search_global_sezon(api, phase1):
 
 
 def test_search_chat_topic_eileen(api, phase1):
-    """`chat=-1001234567001&topic=180&q=Eileen` → 200, msg 256; scope.chat forum + scope.topic=180."""
+    """`chat=-1003930719892&topic=180&q=Eileen` → 200, msg 256; scope.chat forum + scope.topic=180."""
     data = assert_ok(
         api.get("/v1/search", params={"q": "Eileen", "chat": RS_CHAT, "topic": RS_TOPIC, "limit": 10, "account": ACCOUNT})
     )
@@ -677,7 +677,7 @@ def test_search_chat_topic_eileen(api, phase1):
 
 
 def test_search_chat_sezon(api, phase1):
-    """`chat=-1001234567001&q=Sezon` → 200, scope.global=false, scope.chat forum, topic null; sonuçlar o sohbetten."""
+    """`chat=-1003930719892&q=Sezon` → 200, scope.global=false, scope.chat forum, topic null; sonuçlar o sohbetten."""
     data = assert_ok(api.get("/v1/search", params={"q": "Sezon", "chat": RS_CHAT, "limit": 5, "account": ACCOUNT}))
     scope = data.get("scope") or {}
     assert scope.get("global") is False, f"scope.global: {scope.get('global')!r}"
@@ -1157,7 +1157,7 @@ def test_download_validation_and_errors(api, downloads_live, dl_dir, bin_message
         (
             {
                 "account": ACCOUNT,
-                "message_link": "https://t.me/c/1234567001/256",
+                "message_link": "https://t.me/c/3930719892/256",
                 "chat": "me",
                 "message_id": mid,
                 "dest_dir": dest,
@@ -1394,7 +1394,7 @@ def test_download_idempotency_replay_and_conflict(api, downloads_live, dl_dir, b
 def test_download_message_link_large_cancel_cleans_part(api, downloads_live, dl_dir, run_token):
     """`message_link` büyük video (msg 256): başlat → `downloading` sırasında cancel → `canceled`; `.part` ve hedef dosya yok."""
     dest = dl_dir / "link"
-    link = "https://t.me/c/1234567001/256"
+    link = "https://t.me/c/3930719892/256"
     resp = api.post("/v1/downloads", json={"account": ACCOUNT, "message_link": link, "dest_dir": str(dest)})
     job = assert_ok(resp, statuses=(202,))
     assert job.get("kind") == "download", f"link download kind: {job.get('kind')!r}"

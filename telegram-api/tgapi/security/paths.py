@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable
 
-from .errors import ApiError
+from ..domain.errors import ApiError
 
 
 def is_within_roots(resolved: Path, allowed_roots: Iterable[Path]) -> bool:

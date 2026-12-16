@@ -1,0 +1,1741 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f3f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0c1318" media="(prefers-color-scheme: dark)">
+<meta name="description" content="Telegram'da maksimum upload hızı: 2,4 MB/s'den 19,8 MB/s'ye çıkan canlı testler, neden ~20 MB/s'de durduğu, Telegram limitleri, resmî istemciler, kütüphaneler, DC/ağ ve pratik öneriler.">
+<title>Telegram'da maksimum upload hızı — Araştırma ve canlı test raporu</title>
+<style>
+/* ============================================================
+   Telegram Upload Raporu — tek dosya, harici kaynak yok
+   Açık tema varsayılan; prefers-color-scheme: dark desteği.
+   ============================================================ */
+:root {
+  color-scheme: light;
+  --bg: #f3f5f7;
+  --bg-soft: #e8edf1;
+  --surface: #ffffff;
+  --surface-2: #f7f9fa;
+  --ink: #14212b;
+  --ink-2: #33434f;
+  --muted: #5a6a77;
+  --line: #d8e0e6;
+  --line-strong: #b9c5ce;
+  --accent: #0b6b8a;
+  --accent-2: #0e7c9e;
+  --accent-ink: #07536b;
+  --accent-soft: #e2f2f7;
+  --on-accent: #ffffff;
+  --good: #16744a;
+  --good-soft: #e2f5ea;
+  --warn: #8f5300;
+  --warn-soft: #fdf1dc;
+  --bad: #a93a2c;
+  --bad-soft: #fbe9e6;
+  --violet: #5747b0;
+  --violet-soft: #ece9fb;
+  --zebra: #fafbfc;
+  --shadow: 0 1px 2px rgba(15, 28, 38, .05), 0 8px 24px -14px rgba(15, 28, 38, .16);
+  --shadow-lg: 0 2px 4px rgba(15, 28, 38, .05), 0 22px 50px -24px rgba(15, 28, 38, .28);
+  --radius: 16px;
+  --radius-sm: 10px;
+  --maxw: 1180px;
+  --topbar-h: 54px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", "Liberation Sans", sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #0c1318;
+    --bg-soft: #16222b;
+    --surface: #131e26;
+    --surface-2: #18252e;
+    --ink: #e9f0f4;
+    --ink-2: #c3d0d8;
+    --muted: #93a4b0;
+    --line: #273640;
+    --line-strong: #3b4d59;
+    --accent: #55c6e3;
+    --accent-2: #79d6ee;
+    --accent-ink: #a9e6f5;
+    --accent-soft: #0e2f3a;
+    --on-accent: #05202a;
+    --good: #6ddba2;
+    --good-soft: #0e3224;
+    --warn: #f2b45f;
+    --warn-soft: #35270f;
+    --bad: #ff9282;
+    --bad-soft: #3a1b17;
+    --violet: #b9adff;
+    --violet-soft: #211d40;
+    --zebra: #16232c;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 28px -16px rgba(0, 0, 0, .6);
+    --shadow-lg: 0 2px 4px rgba(0, 0, 0, .35), 0 26px 60px -26px rgba(0, 0, 0, .8);
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  font-family: var(--font);
+  font-size: 17px;
+  line-height: 1.65;
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+img, svg { max-width: 100%; }
+a { color: var(--accent-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+a:hover { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+::selection { background: var(--accent-soft); color: var(--ink); }
+[hidden] { display: none !important; }
+.print-only { display: none; }
+
+.skip-link {
+  position: absolute; left: -9999px; top: 0; z-index: 100;
+  background: var(--surface); color: var(--ink); padding: 10px 14px;
+  border-radius: 0 0 10px 0; border: 1px solid var(--line);
+}
+.skip-link:focus { left: 0; }
+
+/* ---------- üst bar + okuma ilerlemesi ---------- */
+.progress { position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 60; pointer-events: none; }
+#progress-bar { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--violet)); }
+.topbar {
+  position: sticky; top: 0; z-index: 50;
+  background: rgba(248, 250, 251, .88);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  backdrop-filter: blur(12px) saturate(1.2);
+  border-bottom: 1px solid var(--line);
+}
+@media (prefers-color-scheme: dark) { .topbar { background: rgba(12, 19, 24, .86); } }
+.topbar-inner {
+  max-width: var(--maxw); margin: 0 auto; min-height: var(--topbar-h);
+  padding: 10px 24px; display: flex; align-items: center; justify-content: space-between; gap: 14px;
+}
+.brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); font-weight: 700; font-size: .92rem; letter-spacing: -.01em; white-space: nowrap; }
+.brand-mark { width: 28px; height: 28px; flex: none; border-radius: 8px; background: linear-gradient(135deg, var(--accent), var(--violet)); display: grid; place-items: center; color: #fff; }
+.brand-mark svg { width: 15px; height: 15px; display: block; }
+.topbar-meta { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; justify-content: flex-end; font-size: .78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.topbar-meta .sep { color: var(--line-strong); }
+.topbar-meta strong { color: var(--ink-2); font-weight: 600; }
+
+/* ---------- hero ---------- */
+.hero {
+  position: relative; overflow: hidden;
+  background:
+    radial-gradient(1100px 460px at 88% -12%, rgba(11, 107, 138, .16), transparent 62%),
+    radial-gradient(900px 420px at -8% 8%, rgba(91, 75, 183, .10), transparent 58%),
+    linear-gradient(180deg, #f9fbfc 0%, #edf2f5 100%);
+  border-bottom: 1px solid var(--line);
+  scroll-margin-top: 70px;
+}
+@media (prefers-color-scheme: dark) {
+  .hero {
+    background:
+      radial-gradient(1100px 460px at 88% -12%, rgba(85, 198, 227, .13), transparent 62%),
+      radial-gradient(900px 420px at -8% 8%, rgba(185, 173, 255, .09), transparent 58%),
+      linear-gradient(180deg, #0e181f 0%, #0c1318 100%);
+  }
+}
+.hero-inner { max-width: var(--maxw); margin: 0 auto; padding: 42px 24px 38px; }
+.hero-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 18px; margin-bottom: 20px; }
+.eyebrow {
+  display: inline-flex; align-items: center; gap: 8px; margin: 0;
+  font-size: .7rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase;
+  color: var(--accent-ink); background: var(--accent-soft); padding: 5px 11px; border-radius: 999px;
+}
+.eyebrow::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+.hero-date { margin: 0; font-size: .82rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.hero h1 {
+  margin: 0 0 10px; max-width: 19ch;
+  font-size: clamp(2.05rem, 5.4vw, 3.55rem); line-height: 1.05; letter-spacing: -.035em; font-weight: 800;
+}
+.hero h1 .hl { color: var(--accent-ink); }
+.hero-sub { margin: 0 0 12px; max-width: 48ch; font-size: clamp(1.06rem, 2vw, 1.32rem); line-height: 1.42; font-weight: 500; color: var(--ink-2); letter-spacing: -.01em; }
+.hero-lead { margin: 0 0 20px; max-width: 70ch; font-size: 1rem; color: var(--ink-2); }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 9px; margin: 0 0 16px; }
+.btn {
+  display: inline-flex; align-items: center; gap: 6px; padding: 9px 15px;
+  border-radius: 10px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink);
+  font-size: .86rem; font-weight: 600; text-decoration: none; box-shadow: var(--shadow);
+  transition: transform .15s ease, box-shadow .15s ease, background .15s ease;
+}
+.btn:hover { color: var(--ink); transform: translateY(-1px); box-shadow: var(--shadow-lg); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn.primary:hover { background: var(--accent-2); color: var(--on-accent); }
+.btn.ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--accent-ink); }
+.btn.ghost:hover { background: var(--accent-soft); box-shadow: none; transform: none; }
+.hero-meta { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 0 0 28px; padding: 0; list-style: none; }
+.hero-meta li { font-size: .75rem; color: var(--muted); background: var(--surface); border: 1px solid var(--line); padding: 4px 9px; border-radius: 999px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.hero-meta li strong { color: var(--ink-2); font-weight: 600; }
+
+.summary { background: var(--surface); border: 1px solid var(--line); border-radius: 20px; padding: 20px; box-shadow: var(--shadow-lg); }
+.summary-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 13px; }
+.summary-head h2 { margin: 0; font-size: 1.02rem; letter-spacing: -.01em; }
+.summary-head p { margin: 0; font-size: .8rem; color: var(--muted); }
+.summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 11px; }
+.summary-card { background: var(--surface-2); border: 1px solid var(--line); border-radius: 14px; padding: 13px 14px 12px; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.summary-card.primary { background: linear-gradient(140deg, var(--accent-soft), var(--surface) 82%); border-color: var(--accent-soft); }
+.sc-eyebrow { margin: 0; font-size: .66rem; line-height: 1.2; }
+.sc-big { margin: 2px 0 0; font-size: clamp(1.26rem, 2vw, 1.68rem); line-height: 1.16; font-weight: 800; letter-spacing: -.025em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sc-big .arrow { color: var(--accent); margin: 0 .06em; font-weight: 700; }
+.sc-big .unit { font-size: .56em; font-weight: 700; color: var(--muted); letter-spacing: 0; }
+.sc-big .delta { display: inline-block; vertical-align: middle; font-size: .46em; font-weight: 800; letter-spacing: 0; margin-left: 3px; padding: 2px 7px; border-radius: 999px; background: var(--good-soft); color: var(--good); }
+.sc-text { margin: 2px 0 0; font-size: .81rem; line-height: 1.45; color: var(--ink-2); }
+
+/* ---------- yerleşim + içindekiler ---------- */
+.layout { max-width: var(--maxw); margin: 0 auto; padding: 26px 24px 56px; display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 34px; align-items: start; }
+.toc { position: sticky; top: calc(var(--topbar-h) + 16px); }
+.toc-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 12px 12px; box-shadow: var(--shadow); }
+.toc-title { margin: 2px 8px 9px; font-size: .68rem; font-weight: 700; letter-spacing: .11em; text-transform: uppercase; color: var(--muted); }
+.toc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.toc-list a { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px; border-radius: 8px; text-decoration: none; color: var(--ink-2); font-size: .86rem; line-height: 1.3; }
+.toc-list a:hover { background: var(--surface-2); color: var(--ink); }
+.toc-num { flex: none; width: 18px; font-family: var(--mono); font-size: .68rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.toc-list a.active { background: var(--accent-soft); color: var(--accent-ink); font-weight: 650; }
+.toc-list a.active .toc-num { color: var(--accent-ink); }
+.toc-legend { margin: 11px 8px 0; padding-top: 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; font-size: .7rem; color: var(--muted); }
+.toc-legend > span { display: flex; align-items: center; gap: 5px; white-space: nowrap; line-height: 1.5; }
+.toc-legend .tag { font-size: .56rem; padding: 1px 5px; }
+
+.content { min-width: 0; }
+.print-head { margin: 0 0 12px; font-size: 9pt; color: #444; border-bottom: 1px solid #999; padding-bottom: 5px; }
+
+/* ---------- bölümler ---------- */
+.section { padding: 30px 0 10px; scroll-margin-top: calc(var(--topbar-h) + 12px); }
+.section + .section { border-top: 1px solid var(--line); margin-top: 22px; }
+.sec-head { display: flex; align-items: flex-start; gap: 13px; }
+.sec-num { flex: none; width: 36px; height: 36px; margin-top: 3px; display: grid; place-items: center; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); color: var(--accent-ink); font-family: var(--mono); font-size: .74rem; font-weight: 700; font-variant-numeric: tabular-nums; box-shadow: var(--shadow); }
+.kicker { margin: 0 0 3px; font-size: .67rem; font-weight: 700; letter-spacing: .11em; text-transform: uppercase; color: var(--accent-ink); }
+.sec-head h2 { margin: 0; font-size: clamp(1.5rem, 3.1vw, 2.08rem); line-height: 1.16; letter-spacing: -.025em; font-weight: 800; max-width: 30ch; }
+.lead { margin: 14px 0 20px; font-size: 1.04rem; line-height: 1.62; color: var(--ink-2); max-width: 72ch; }
+.content p { margin: 0 0 12px; max-width: 74ch; }
+.content h3 { margin: 28px 0 9px; font-size: 1.14rem; line-height: 1.3; letter-spacing: -.012em; font-weight: 750; max-width: 58ch; }
+.content h4 { margin: 18px 0 6px; font-size: .98rem; line-height: 1.35; font-weight: 700; }
+.content ul, .content ol { margin: 0 0 14px; padding-left: 1.25em; max-width: 74ch; }
+.content li { margin: 4px 0; }
+.content li > ul { margin-top: 4px; }
+.content code { font-family: var(--mono); font-size: .86em; background: var(--bg-soft); color: var(--ink); padding: 1px 5px; border-radius: 5px; overflow-wrap: anywhere; }
+.content a.url-link { font-family: var(--mono); font-size: .84em; overflow-wrap: anywhere; }
+strong { font-weight: 700; }
+.num { font-variant-numeric: tabular-nums; }
+.nw { white-space: nowrap; }
+
+/* etiketler */
+.tag {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px;
+  font-size: .64rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; line-height: 1.5;
+  white-space: nowrap; vertical-align: 1px; border: 1px solid transparent;
+}
+.tag.measure { color: var(--accent-ink); background: var(--accent-soft); }
+.tag.official { color: var(--good); background: var(--good-soft); }
+.tag.community { color: var(--violet); background: var(--violet-soft); }
+.tag.estimate { color: var(--warn); background: var(--warn-soft); }
+.legend-tags { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 4px 0 16px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; font-size: .76rem; color: var(--muted); }
+.legend-tags span.item { display: inline-flex; align-items: center; gap: 6px; }
+
+/* kartlar */
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 14px 0 18px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 15px 16px 13px; box-shadow: var(--shadow); min-width: 0; }
+.card h3, .card h4 { margin: 0 0 5px; font-size: .98rem; line-height: 1.35; letter-spacing: -.01em; max-width: none; }
+.card p { margin: 0 0 6px; font-size: .87rem; line-height: 1.55; color: var(--ink-2); max-width: none; }
+.card p:last-child { margin-bottom: 0; }
+.card .k { display: block; margin: 0 0 6px; font-size: .66rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.card.accent { background: linear-gradient(145deg, var(--accent-soft), var(--surface) 80%); border-color: var(--accent-soft); }
+.card.good { background: linear-gradient(145deg, var(--good-soft), var(--surface) 80%); border-color: var(--good-soft); }
+.card.warn { background: linear-gradient(145deg, var(--warn-soft), var(--surface) 80%); border-color: var(--warn-soft); }
+.card-num { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: var(--accent-soft); color: var(--accent-ink); font-family: var(--mono); font-size: .72rem; font-weight: 700; margin-bottom: 7px; }
+
+/* callout */
+.callout { margin: 16px 0; padding: 13px 15px 12px; border: 1px solid var(--line); border-left: 4px solid var(--line-strong); border-radius: 12px; background: var(--surface); max-width: 100%; }
+.callout .ct { margin: 0 0 3px; font-size: .69rem; font-weight: 800; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+.callout p { margin: 0 0 7px; font-size: .9rem; line-height: 1.58; max-width: 74ch; }
+.callout p:last-child { margin-bottom: 0; }
+.callout ul { margin: 2px 0 0; padding-left: 1.2em; font-size: .9rem; }
+.callout li { margin: 3px 0; }
+.callout.tip { border-left-color: var(--accent); background: linear-gradient(100deg, var(--accent-soft), var(--surface) 55%); }
+.callout.tip .ct { color: var(--accent-ink); }
+.callout.warn { border-left-color: var(--warn); background: linear-gradient(100deg, var(--warn-soft), var(--surface) 55%); }
+.callout.warn .ct { color: var(--warn); }
+.callout.good { border-left-color: var(--good); background: linear-gradient(100deg, var(--good-soft), var(--surface) 55%); }
+.callout.good .ct { color: var(--good); }
+.callout.bad { border-left-color: var(--bad); background: linear-gradient(100deg, var(--bad-soft), var(--surface) 55%); }
+.callout.bad .ct { color: var(--bad); }
+
+/* tablolar */
+.table-wrap { margin: 12px 0 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow-x: auto; -webkit-overflow-scrolling: touch; box-shadow: var(--shadow); scrollbar-width: thin; }
+.table-wrap:focus-visible { outline-offset: 3px; }
+table { width: 100%; border-collapse: collapse; font-size: .89rem; line-height: 1.48; }
+table.wide { min-width: 720px; }
+table.mid { min-width: 600px; }
+table.cmp { min-width: 560px; }
+caption { caption-side: top; text-align: left; padding: 11px 13px 8px; font-size: .78rem; color: var(--muted); line-height: 1.45; }
+caption strong { color: var(--ink-2); }
+thead th { background: var(--surface-2); color: var(--muted); font-size: .69rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; text-align: left; padding: 8px 11px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+tbody th { text-align: left; font-weight: 650; }
+tbody th, tbody td { padding: 8px 11px; border-bottom: 1px solid var(--line); vertical-align: top; }
+tbody tr:last-child th, tbody tr:last-child td { border-bottom: 0; }
+tbody tr:nth-child(even) { background: var(--zebra); }
+tbody tr.highlight { background: var(--accent-soft); }
+tbody tr.highlight th, tbody tr.highlight td { border-bottom-color: var(--line); }
+tbody tr.highlight th:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.nw, th.nw { white-space: nowrap; }
+tbody th[scope="row"] { min-width: 120px; }
+.good-text { color: var(--good); font-weight: 700; }
+.bad-text { color: var(--bad); font-weight: 700; }
+.warn-text { color: var(--warn); font-weight: 700; }
+.muted { color: var(--muted); }
+.small { font-size: .8rem; }
+.cell-note { display: block; font-size: .76rem; color: var(--muted); line-height: 1.4; margin-top: 1px; white-space: normal; }
+.table-note { margin: -8px 0 18px; font-size: .78rem; color: var(--muted); max-width: 74ch; line-height: 1.55; }
+.scroll-tip { display: none; margin: -10px 0 16px; font-size: .76rem; color: var(--muted); text-align: right; line-height: 1.4; }
+.table-wrap.has-overflow + .scroll-tip { display: block; }
+table.clients thead th, table.libs thead th { white-space: normal; }
+
+/* kod blokları */
+.code { margin: 10px 0 16px; border: 1px solid #1d2d39; border-radius: 12px; overflow: hidden; background: #0e1921; color: #e6f0f5; box-shadow: var(--shadow); }
+.code-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 32px; padding: 5px 8px 5px 13px; background: #0a141b; border-bottom: 1px solid rgba(255, 255, 255, .08); }
+.code-label { font-size: .65rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: #8ba2b1; }
+.copy-btn { appearance: none; font: inherit; font-size: .7rem; font-weight: 600; letter-spacing: .01em; color: #dbe8ef; background: rgba(255, 255, 255, .08); border: 1px solid rgba(255, 255, 255, .16); border-radius: 6px; padding: 3px 9px; cursor: pointer; white-space: nowrap; }
+.copy-btn:hover { background: rgba(255, 255, 255, .16); }
+.copy-btn:focus-visible { outline-color: #7dd3ea; }
+.copy-btn.ok { color: #9af0c4; border-color: rgba(154, 240, 196, .5); }
+.copy-btn.fail { color: #ffb3a8; border-color: rgba(255, 179, 168, .5); }
+.code pre { margin: 0; padding: 11px 14px 12px; overflow-x: auto; font-family: var(--mono); font-size: .82rem; line-height: 1.62; color: #e8f1f6; tab-size: 2; scrollbar-width: thin; }
+.code code { font-family: inherit; font-size: inherit; background: none; color: inherit; padding: 0; border-radius: 0; white-space: pre; }
+
+/* adımlar */
+.step { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 13px; margin: 20px 0 6px; padding-top: 18px; border-top: 1px dashed var(--line); }
+.step:first-of-type { border-top: 0; padding-top: 2px; }
+.step-marker { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: var(--on-accent); font-weight: 800; font-size: .82rem; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 4px var(--accent-soft); margin-top: 2px; }
+.step-body { min-width: 0; }
+.step-title { margin: 3px 0 6px; font-size: 1.08rem; line-height: 1.32; letter-spacing: -.012em; font-weight: 750; max-width: 46ch; }
+.step-body p { max-width: 74ch; }
+.step-meta { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; font-size: .68rem; font-weight: 600; letter-spacing: .02em; color: var(--muted); text-transform: none; vertical-align: middle; white-space: nowrap; }
+.step-meta::before { content: "·"; color: var(--line-strong); }
+
+/* grafikler (saf CSS) */
+.chart-fig { margin: 16px 0 20px; padding: 16px 16px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+.chart-fig figcaption { padding: 0; margin: 0 0 12px; font-size: .86rem; color: var(--ink-2); line-height: 1.45; }
+.chart-fig figcaption strong { color: var(--ink); font-weight: 750; }
+.chart-fig figcaption .fig-sub { display: block; margin-top: 2px; font-size: .78rem; color: var(--muted); }
+.chart { display: flex; flex-direction: column; gap: 3px; }
+.bar-row { display: grid; grid-template-columns: minmax(128px, 184px) minmax(0, 1fr) 102px; gap: 10px; align-items: center; padding: 2px 0; }
+.chart--aes .bar-row { grid-template-columns: minmax(128px, 184px) minmax(0, 1fr) 128px; }
+.bar-label { font-size: .82rem; line-height: 1.3; color: var(--ink-2); }
+.bar-label strong { color: var(--ink); font-weight: 650; }
+.bar-track { position: relative; height: 13px; background: var(--bg-soft); border-radius: 999px; overflow: hidden; }
+.bar-fill { display: block; height: 100%; width: calc(var(--v) * 1%); min-width: 4px; border-radius: 999px; background: var(--accent); }
+.bar-row.baseline .bar-fill { background: var(--bad); }
+.bar-row.multi .bar-fill { background: var(--violet); }
+.bar-row.real .bar-fill { background: var(--good); }
+.bar-row.aes-pyaes .bar-fill { background: var(--bad); }
+.bar-row.aes-libssl .bar-fill { background: var(--warn); }
+.bar-row.aes-cryptg .bar-fill { background: var(--good); }
+.bar-val { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.22; text-align: right; font-variant-numeric: tabular-nums; font-size: .83rem; font-weight: 700; color: var(--ink); white-space: nowrap; }
+.bar-val small { font-size: .7rem; font-weight: 500; color: var(--muted); }
+.legend { display: flex; flex-wrap: wrap; gap: 5px 15px; margin: 11px 0 0; font-size: .74rem; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 9px; height: 9px; border-radius: 3px; background: var(--accent); flex: none; }
+.legend i.l-bad { background: var(--bad); }
+.legend i.l-multi { background: var(--violet); }
+.legend i.l-real { background: var(--good); }
+.legend i.l-warn { background: var(--warn); }
+.fig-note { margin: 10px 0 0; font-size: .76rem; color: var(--muted); line-height: 1.55; max-width: 74ch; }
+
+/* SSS */
+.faq { display: flex; flex-direction: column; gap: 10px; margin: 14px 0 8px; }
+.qa { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px 12px; box-shadow: var(--shadow); }
+.qa h3 { margin: 0 0 5px; font-size: 1rem; line-height: 1.38; letter-spacing: -.01em; max-width: none; display: flex; gap: 9px; align-items: baseline; }
+.qa h3 .q { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; background: var(--accent-soft); color: var(--accent-ink); font-family: var(--mono); font-size: .68rem; font-weight: 700; }
+.qa p { margin: 0 0 6px; font-size: .9rem; line-height: 1.6; color: var(--ink-2); max-width: 74ch; }
+.qa p:last-child { margin-bottom: 0; }
+.qa .qa-tag { margin-left: 4px; }
+.qa ul { margin: 3px 0 6px; padding-left: 1.15em; font-size: .88rem; color: var(--ink-2); max-width: 72ch; }
+.qa li { margin: 3px 0; }
+
+/* sözlük */
+.glossary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin: 14px 0 8px; }
+.term { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 11px 13px; box-shadow: var(--shadow); }
+.term dt { margin: 0 0 2px; font-size: .9rem; font-weight: 750; color: var(--ink); letter-spacing: -.005em; }
+.term dt .en { font-weight: 500; font-size: .76rem; color: var(--muted); margin-left: 4px; }
+.term dd { margin: 0; font-size: .83rem; line-height: 1.55; color: var(--ink-2); }
+
+/* kaynaklar */
+.sources { list-style: none; margin: 6px 0 14px; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.sources li { padding: 8px 11px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; font-size: .84rem; line-height: 1.5; display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
+.sources .src-title { font-weight: 650; color: var(--ink); }
+.sources .src-note { color: var(--muted); font-size: .78rem; }
+.sources a.src-link { font-family: var(--mono); font-size: .77rem; overflow-wrap: anywhere; word-break: break-word; }
+.src-group { margin: 18px 0 4px; font-size: .74rem; font-weight: 800; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+.local-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; padding: 0; list-style: none; }
+.local-files li { font-family: var(--mono); font-size: .75rem; color: var(--ink-2); background: var(--surface); border: 1px solid var(--line); padding: 3px 8px; border-radius: 7px; }
+
+/* karar tablosu */
+.decision th:first-child { min-width: 150px; }
+
+/* footer */
+.site-footer { border-top: 1px solid var(--line); background: var(--surface); }
+.footer-inner { max-width: var(--maxw); margin: 0 auto; padding: 22px 24px 26px; display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: baseline; justify-content: space-between; }
+.footer-inner p { margin: 0; font-size: .78rem; color: var(--muted); max-width: 70ch; line-height: 1.55; }
+.footer-inner strong { color: var(--ink-2); }
+.footer-inner a { font-size: .78rem; white-space: nowrap; }
+
+/* ---------- responsive ---------- */
+@media (max-width: 1020px) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 14px; padding-top: 18px; }
+  .toc { position: static; }
+  .toc-card { padding: 11px 11px 10px; }
+  .toc-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px 6px; }
+  .toc-list a { padding: 5px 7px; font-size: .82rem; }
+  .toc-legend { display: none; }
+  .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  body { font-size: 16px; }
+  .topbar-inner { padding: 9px 16px; }
+  .topbar-meta .hide-sm { display: none; }
+  .hero-inner { padding: 30px 16px 26px; }
+  .hero h1 { max-width: none; }
+  .hero-meta li { font-size: .7rem; }
+  .summary { padding: 13px; border-radius: 16px; }
+  .summary-grid { gap: 8px; }
+  .summary-card { padding: 11px 12px 10px; }
+  .layout { padding: 14px 16px 40px; }
+  .section { padding-top: 24px; }
+  .section + .section { margin-top: 16px; }
+  .sec-head { gap: 10px; }
+  .sec-num { width: 31px; height: 31px; font-size: .68rem; }
+  .lead { font-size: .98rem; margin: 12px 0 16px; }
+  .cards { grid-template-columns: minmax(0, 1fr); }
+  .glossary { grid-template-columns: minmax(0, 1fr); }
+  .step { grid-template-columns: 29px minmax(0, 1fr); gap: 10px; }
+  .step-marker { width: 28px; height: 28px; font-size: .76rem; }
+  .step-meta { display: block; margin: 2px 0 0; }
+  .step-meta::before { content: ""; }
+  .chart-fig { padding: 13px 12px 12px; }
+  .bar-row, .chart--aes .bar-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label val" "track track"; gap: 3px 10px; padding: 4px 0; }
+  .bar-label { grid-area: label; font-size: .8rem; }
+  .bar-val { grid-area: val; flex-direction: row; align-items: baseline; gap: 5px; font-size: .8rem; }
+  .bar-val small { font-size: .68rem; }
+  .bar-track { grid-area: track; height: 11px; }
+  .qa { padding: 12px 13px 11px; }
+  .qa h3 { font-size: .96rem; }
+  .code pre { font-size: .76rem; padding: 10px 11px; }
+  .code pre, .code code { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .code-bar { padding-left: 11px; }
+  .sources li { padding: 7px 9px; }
+  .footer-inner { padding: 18px 16px 22px; }
+}
+@media (max-width: 420px) {
+  .summary-grid { grid-template-columns: minmax(0, 1fr); }
+  .toc-list { grid-template-columns: minmax(0, 1fr); }
+  .hero-actions .btn { padding: 9px 12px; }
+  .brand span.brand-text { font-size: .86rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+
+/* ---------- yazdırma ---------- */
+@media print {
+  :root {
+    color-scheme: light;
+    --bg: #ffffff; --bg-soft: #f1f4f6; --surface: #ffffff; --surface-2: #f4f6f8;
+    --ink: #101820; --ink-2: #24313b; --muted: #48545e; --line: #c9d2d9; --line-strong: #9aa8b2;
+    --accent: #0b6b8a; --accent-2: #0e7c9e; --accent-ink: #07536b; --accent-soft: #e6f4f8;
+    --on-accent: #ffffff;
+    --good: #146b45; --good-soft: #e4f5eb; --warn: #7d4a00; --warn-soft: #fbf0db;
+    --bad: #9c3528; --bad-soft: #f9e8e5; --violet: #4c3da3; --violet-soft: #ece9fb;
+    --zebra: #fafbfc; --shadow: none; --shadow-lg: none;
+  }
+  @page { size: A4; margin: 14mm 13mm 15mm; }
+  html { scroll-behavior: auto; }
+  body { font-size: 10pt; line-height: 1.48; background: #fff !important; color: var(--ink); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .topbar, .progress, .toc, .skip-link, .copy-btn, .hero-actions, .to-top, .scroll-tip { display: none !important; }
+  .print-only { display: block; }
+  .hero { background: none !important; border-bottom: 1px solid var(--line); overflow: visible; }
+  .hero-inner { padding: 0 0 10px; max-width: none; }
+  .hero-top { margin-bottom: 8px; }
+  .hero h1 { font-size: 25pt; max-width: 24ch; margin-bottom: 6px; }
+  .hero-sub { font-size: 13pt; max-width: 60ch; margin-bottom: 6px; }
+  .hero-lead { font-size: 9.6pt; max-width: none; margin-bottom: 8px; }
+  .hero-meta { margin-bottom: 10px; gap: 4px 5px; }
+  .hero-meta li { font-size: 7.4pt; padding: 2px 7px; }
+  .summary { box-shadow: none; padding: 10px; border-radius: 10px; break-inside: avoid; }
+  .summary-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+  .summary-card { padding: 9px 10px 8px; border-radius: 9px; }
+  .sc-big { font-size: 14pt; }
+  .sc-text { font-size: 7.8pt; }
+  .layout { display: block; max-width: none; padding: 14px 0 0; }
+  .content { max-width: none; }
+  .section { padding: 12px 0 2px; break-inside: auto; }
+  .section + .section { margin-top: 8px; border-top: 1px solid var(--line); }
+  .sec-head { gap: 9px; }
+  .sec-num { width: 26px; height: 26px; font-size: 8pt; box-shadow: none; margin-top: 2px; }
+  .sec-head h2 { font-size: 16pt; max-width: none; }
+  .lead { font-size: 10pt; margin: 7px 0 9px; }
+  .content h3 { font-size: 11.5pt; margin: 12px 0 5px; break-after: avoid; }
+  .content h4 { font-size: 10pt; break-after: avoid; }
+  .content p { max-width: none; margin-bottom: 6px; }
+  .content ul, .content ol { max-width: none; margin-bottom: 7px; }
+  .cards { gap: 7px; margin: 8px 0 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .card { padding: 9px 10px; break-inside: avoid; box-shadow: none; }
+  .card p { font-size: 8.8pt; }
+  .callout { break-inside: avoid; margin: 8px 0; padding: 8px 10px; }
+  .callout p, .callout li { font-size: 9.2pt; max-width: none; }
+  .table-wrap { overflow: visible; box-shadow: none; margin: 7px 0 9px; break-inside: avoid; }
+  .table-wrap.breakable { break-inside: auto; }
+  table, table.wide, table.mid, table.cmp { min-width: 0; font-size: 8.2pt; line-height: 1.35; }
+  thead { display: table-header-group; }
+  caption { padding: 6px 8px 4px; font-size: 7.6pt; break-after: avoid; }
+  thead th { padding: 4px 6px; font-size: 6.8pt; white-space: normal; }
+  tbody th, tbody td { padding: 4px 6px; }
+  tbody tr { break-inside: avoid; }
+  .cell-note { font-size: 7.2pt; }
+  .table-note, .fig-note { font-size: 7.6pt; margin-top: -3px; }
+  .code { break-inside: avoid; box-shadow: none; border-color: #c2ccd4; background: #f5f7f9; color: #101820; margin: 6px 0 9px; }
+  .code-bar { display: none; }
+  .code pre { color: #101820; font-size: 8pt; padding: 7px 9px; white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }
+  .code code { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .chart-fig { break-inside: avoid; box-shadow: none; padding: 8px 9px; margin: 8px 0 10px; }
+  .chart-fig figcaption { margin-bottom: 6px; font-size: 9pt; }
+  .bar-row { grid-template-columns: 105px minmax(0, 1fr) 78px; gap: 6px; padding: 1px 0; }
+  .chart--aes .bar-row { grid-template-columns: 100px minmax(0, 1fr) 128px; }
+  .bar-label { font-size: 7.6pt; }
+  .bar-val { font-size: 7.8pt; flex-direction: row; align-items: baseline; gap: 4px; }
+  .chart--aes .bar-val { flex-direction: column; align-items: flex-end; gap: 0; }
+  .bar-val small { font-size: 6.8pt; }
+  .bar-track { height: 8px; }
+  .legend { font-size: 7pt; margin-top: 6px; gap: 3px 10px; }
+  .step { break-inside: avoid; margin: 9px 0 3px; padding-top: 8px; gap: 9px; grid-template-columns: 24px minmax(0, 1fr); }
+  .step-marker { width: 22px; height: 22px; font-size: 8pt; box-shadow: none; }
+  .step-title { font-size: 10.8pt; margin: 0 0 3px; max-width: none; }
+  .step-meta { font-size: 7.4pt; }
+  .faq { gap: 6px; }
+  .qa { break-inside: avoid; padding: 8px 10px; box-shadow: none; }
+  .qa h3 { font-size: 9.8pt; margin-bottom: 3px; }
+  .qa p, .qa li { font-size: 9pt; max-width: none; }
+  .glossary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; margin: 7px 0 4px; }
+  .term { break-inside: avoid; padding: 6px 8px; box-shadow: none; }
+  .term dt { font-size: 8.8pt; }
+  .term dd { font-size: 8pt; }
+  .sources { gap: 3px; }
+  .sources li { padding: 4px 7px; font-size: 8.2pt; box-shadow: none; break-inside: avoid; }
+  .sources a.src-link { font-size: 7.4pt; }
+  .local-files li { font-size: 7.4pt; padding: 2px 5px; }
+  .src-group { margin: 9px 0 2px; font-size: 7.4pt; break-after: avoid; }
+  .site-footer { border-top: 1px solid var(--line); margin-top: 10px; }
+  .footer-inner { display: block; padding: 8px 0 0; }
+  .footer-inner p { font-size: 7.6pt; margin-bottom: 3px; max-width: none; }
+  .footer-inner a { display: none; }
+  a { color: var(--accent-ink); }
+  .content a[href^="http"]:not(.url-link):not(.src-link)::after { content: " (" attr(href) ")"; font-size: .82em; color: #48545e; word-break: break-all; font-weight: 400; }
+  .legend-tags { padding: 6px 8px; font-size: 7.4pt; break-inside: avoid; }
+  .tag { font-size: 6.4pt; }
+}
+</style>
+</head>
+<body>
+<a class="skip-link" href="#icerik">İçeriğe geç</a>
+<div class="progress" aria-hidden="true"><span id="progress-bar"></span></div>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#ust">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>
+      </span>
+      <span class="brand-text">Telegram Upload Raporu</span>
+    </a>
+    <div class="topbar-meta">
+      <span><strong>16 Aralık 2026</strong></span>
+      <span class="sep hide-sm" aria-hidden="true">·</span>
+      <span class="hide-sm">12 bölüm</span>
+      <span class="sep hide-sm" aria-hidden="true">·</span>
+      <span class="hide-sm">Test hesabı: DC4, non-premium</span>
+    </div>
+  </div>
+</header>
+
+<main id="icerik">
+  <!-- ===================== HERO ===================== -->
+  <section class="hero" id="ust" aria-labelledby="hero-title">
+    <div class="hero-inner">
+      <div class="hero-top">
+        <p class="eyebrow">Araştırma + canlı test raporu</p>
+        <p class="hero-date">16 Aralık 2026 · Sofya VPS · 256 MiB test dosyası</p>
+      </div>
+      <h1 id="hero-title">Telegram'da <span class="hl">maksimum upload hızı</span></h1>
+      <p class="hero-sub">2,4 MB/s'den 19,8 MB/s'ye: ne değişti, neden ~20 MB/s'de durduk?</p>
+      <p class="hero-lead">Bu rapor, Telegram'a büyük dosya yüklerken “neden bu kadar yavaş?” sorusunun cevabını arıyor ve aynı sunucuda yapılan canlı testlerle <strong>2,4 MB/s'den 19,8 MB/s'ye</strong> çıkan yolu gösteriyor. Teknik olmayan bir okuyucu için yazıldı: en pratik kısım <a href="#bolum-1">1. bölüm</a>, kanıtlar <a href="#bolum-2">2.</a> ve <a href="#bolum-3">3.</a> bölümde.</p>
+      <div class="hero-actions">
+        <a class="btn primary" href="#bolum-1">Ne yapmalıyım? →</a>
+        <a class="btn" href="#bolum-2">Test sonuçları</a>
+        <a class="btn ghost" href="#bolum-9">Sık sorulan sorular</a>
+      </div>
+      <ul class="hero-meta" aria-label="Test ortamı">
+        <li><strong>Ölçüm:</strong> 16 Aralık 2026</li>
+        <li><strong>Sunucu:</strong> Sofya, Bulgaristan</li>
+        <li><strong>Dosya:</strong> 256 MiB rastgele</li>
+        <li><strong>Hesap:</strong> test hesabı, DC4, non-premium</li>
+        <li><strong>Araç:</strong> Telethon 1.46.0 + cryptg 0.5.2</li>
+      </ul>
+
+      <div class="summary" aria-labelledby="ozet-baslik">
+        <div class="summary-head">
+          <h2 id="ozet-baslik">30 saniyede özet</h2>
+          <p>Detaya inmeden önce bilmeniz gereken altı şey.</p>
+        </div>
+        <div class="summary-grid">
+          <article class="summary-card primary">
+            <p class="sc-eyebrow"><span class="tag measure">Ölçüm</span></p>
+            <p class="sc-big">2,4 <span class="arrow">→</span> 19,8 <span class="unit">MB/s</span> <span class="delta">8,2×</span></p>
+            <p class="sc-text">cryptg + tek bağlantıda 8–16 paralel parça. Gerçek gönderimde 18,7 MB/s.</p>
+          </article>
+          <article class="summary-card">
+            <p class="sc-eyebrow"><span class="tag estimate">Tahmin</span></p>
+            <p class="sc-big">~5 dk <span class="arrow">→</span> ~35–40 sn</p>
+            <p class="sc-text">700 MB'lık bir bölüm. 256 MiB ölçümünden doğrusal tahmin; 700 MB ayrıca ölçülmedi.</p>
+          </article>
+          <article class="summary-card">
+            <p class="sc-eyebrow"><span class="tag measure">Ölçüm</span></p>
+            <p class="sc-big">8–12 <span class="unit">parça</span></p>
+            <p class="sc-text">Tek bağlantı yeterli; çok bağlantı bu ortamda kazanç getirmedi: 2×8 = 18,9; 4×4 = 17,9 MB/s.</p>
+          </article>
+          <article class="summary-card">
+            <p class="sc-eyebrow"><span class="tag measure">Ölçüm</span></p>
+            <p class="sc-big">DC4 · ~33–36 <span class="unit">ms</span></p>
+            <p class="sc-text">Test hesabı zaten en yakın DC'de (Amsterdam). DC seçilemez; upload her zaman home DC'ye gider.</p>
+          </article>
+          <article class="summary-card">
+            <p class="sc-eyebrow"><span class="tag official">Resmî</span></p>
+            <p class="sc-big">2.097.152.000 <span class="unit">B</span></p>
+            <p class="sc-text">Non-Premium sınırı: 4000 × 512 KiB = 2000 MiB. Premium: 4.194.304.000 B = 4000 MiB. 2 GiB sığmaz.</p>
+          </article>
+          <article class="summary-card">
+            <p class="sc-eyebrow"><span class="tag measure">Test</span></p>
+            <p class="sc-big">DC4, non-premium</p>
+            <p class="sc-text">Tek bağlantı, 512 KiB parça, 256 MiB. <code>FLOOD_PREMIUM_WAIT</code> hiç görülmedi; yalnızca 2 sn'lik genel FloodWait'ler oldu.</p>
+          </article>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== YERLEŞİM ===================== -->
+  <div class="layout">
+    <aside class="toc" aria-label="İçindekiler">
+      <nav class="toc-card" aria-label="Bölümler">
+        <p class="toc-title">İçindekiler</p>
+        <ol class="toc-list">
+          <li><a href="#bolum-1"><span class="toc-num">01</span><span>Ne yapmalıyım?</span></a></li>
+          <li><a href="#bolum-2"><span class="toc-num">02</span><span>Test sonuçları</span></a></li>
+          <li><a href="#bolum-3"><span class="toc-num">03</span><span>Neden yavaştı?</span></a></li>
+          <li><a href="#bolum-4"><span class="toc-num">04</span><span>Telegram limitleri</span></a></li>
+          <li><a href="#bolum-5"><span class="toc-num">05</span><span>Resmî istemciler</span></a></li>
+          <li><a href="#bolum-6"><span class="toc-num">06</span><span>Kütüphaneler</span></a></li>
+          <li><a href="#bolum-7"><span class="toc-num">07</span><span>DC ve ağ</span></a></li>
+          <li><a href="#bolum-8"><span class="toc-num">08</span><span>Alternatifler</span></a></li>
+          <li><a href="#bolum-9"><span class="toc-num">09</span><span>Sık sorulan sorular</span></a></li>
+          <li><a href="#bolum-10"><span class="toc-num">10</span><span>Sözlük</span></a></li>
+          <li><a href="#bolum-11"><span class="toc-num">11</span><span>Kaynaklar</span></a></li>
+          <li><a href="#bolum-12"><span class="toc-num">12</span><span>Test koşulları ve sınırlar</span></a></li>
+        </ol>
+        <div class="toc-legend" aria-label="Kanıt etiketleri">
+          <span><span class="tag measure">Ölçüm</span> bu testte</span>
+          <span><span class="tag official">Resmî</span> doküman/kod</span>
+          <span><span class="tag community">Topluluk</span> 3. taraf</span>
+          <span><span class="tag estimate">Tahmin</span> model/hesap</span>
+        </div>
+      </nav>
+    </aside>
+
+    <div class="content">
+      <p class="print-only print-head">Telegram'da maksimum upload hızı — Araştırma + canlı test raporu · 16 Aralık 2026 · Test hesabı: DC4, non-premium</p>
+
+      <!-- ===================== 1. NE YAPMALIYIM ===================== -->
+      <section class="section" id="bolum-1" aria-labelledby="baslik-1">
+        <header class="sec-head">
+          <span class="sec-num" aria-hidden="true">01</span>
+          <div>
+            <p class="kicker">Uygulama</p>
+            <h2 id="baslik-1">Ne yapmalıyım? — 4 adımda hızlı yükleme</h2>
+          </div>
+        </header>
+        <p class="lead">Kısa cevap: <strong>cryptg'yi kurun, aynı bağlantıda 8–12 parça kullanın, 512 KiB parça boyutunda kalın.</strong> Bu sunucuda ölçülen kazanç 2,4 → 19,8 MB/s. Aşağıdaki adımlar sırayla uygulanabilir; komutlar proje klasöründe (<code>arastirma/</code> ve <code>venvs/tg</code> buradan erişilir) çalıştırılmak üzere yazıldı.</p>
+
+        <div class="callout tip">
+          <p class="ct">Önce şunu bilin</p>
+          <p>Bu bir “sihirli ayar” değil. Üst üste binen iki tavan kaldırıldı: <strong>yavaş şifreleme</strong> (cryptg yok) ve <strong>seri parça döngüsü</strong> (aynı anda tek parça). Sonrasında hız, bu VPS ile DC4 arasındaki yolun izin verdiği ~20 MB/s'lik platoya oturdu. Daha yükseği bu ortamda görülmedi; 3. bölümde nedenini ve nasıl test edileceğini bulacaksınız.</p>
+        </div>
+
+        <div class="callout">
+          <p class="ct">Elinizde olması gerekenler</p>
+          <ul>
+            <li><strong>Yetkili bir oturum</strong> ve test için <strong>100–700 MB'lık gerçek bir dosya</strong> (çok küçük dosyada başlangıç gecikmesi baskın olur).</li>
+            <li><code>arastirma/ornek_hizli_yukle.py</code> betiği ve <code>~/venvs/tg</code> Python ortamı. Betik 512 KiB parça kullanır, aynı bağlantıda paralel parça gönderir, flood'da bekleyip tekrar dener.</li>
+            <li>Aynı <code>.session</code> dosyasını aynı anda iki süreçte kullanmayın (SQLite kilidi). Gerekirse ayrı bir kopya alıp <code>--session</code> ile onu gösterin.</li>
+          </ul>
+        </div>
+
+        <div class="step">
+          <span class="step-marker" aria-hidden="true">1</span>
+          <div class="step-body">
+            <h3 class="step-title">cryptg'yi kurun <span class="step-meta">~1 dakika, en yüksek getiri</span></h3>
+            <p>Telethon giden her MTProto mesajını AES-IGE ile şifreler. cryptg yoksa bu iş bu makinede ~5,9 MB/s'de kalır; cryptg ile ~320–540 MB/s'ye çıkar. Kurulunca Telethon onu otomatik kullanır; başka ayar gerekmez.</p>
+            <div class="code">
+              <div class="code-bar"><span class="code-label">terminal</span><button class="copy-btn" type="button" hidden>Kopyala</button></div>
+              <pre tabindex="0"><code>~/venvs/tg/bin/pip install cryptg
+~/venvs/tg/bin/python -c "from telethon.crypto import aes; print('cryptg:', bool(aes.cryptg))"</code></pre>
+            </div>
+            <p>Beklenen çıktı: <code>cryptg: True</code>. Kurulumdan önce bu satır <code>False</code> döner. Bu sunucuda <code>cryptg</code> 0.5.2 wheel'i Python 3.10 ile çalıştı; PyPI'da güncel sürüm 0.6.1. <strong>Testte cryptg venv'e kurulmadı, ayrı bir klasörden <code>PYTHONPATH</code> ile kullanıldı;</strong> kalıcı çözüm venv'e kurmaktır.</p>
+            <div class="callout">
+              <p class="ct">İsterseniz farkı kendi gözünüzle görün</p>
+              <p>Kurulumdan önce bir kez <code>--test --concurrency 1</code> çalıştırıp not alın; kurulumdan sonra aynı komut 2,4 → 4,5 MB/s'ye çıkar. Asıl sıçrama 2. adımda gelir.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="step">
+          <span class="step-marker" aria-hidden="true">2</span>
+          <div class="step-body">
+            <h3 class="step-title"><code>--test</code> ile 1 → 4 → 8 → 10 → 16 taraması yapın <span class="step-meta">~2–3 dakika</span></h3>
+            <p><code>--test</code> yalnızca parçaları yükler, <strong>mesaj göndermez</strong>; hedef sohbet gerekmez. Aynı dosyayı tekrar tekrar yüklemek yeni bir <code>file_id</code> üretir; dedupe yoktur. Parçalar sunucuda geçici tutulur, süresi dolunca temizlenir.</p>
+            <div class="code">
+              <div class="code-bar"><span class="code-label">terminal — tek bağlantı, 512 KiB parça</span><button class="copy-btn" type="button" hidden>Kopyala</button></div>
+              <pre tabindex="0"><code>for c in 1 4 8 10 16; do
+  echo "=== eşzamanlı parça: $c ==="
+  ~/venvs/tg/bin/python arastirma/ornek_hizli_yukle.py /yol/bolum.mkv --test --concurrency $c
+done</code></pre>
+            </div>
+            <p>cryptg kuruluysa beklenen sonuçlar (256 MiB dosyada ölçüldü): <code>c=1</code> 4,5 · <code>c=4</code> 14,1 · <code>c=8</code> 17,5 · <code>c=10</code> 18,8 · <code>c=16</code> 19,8 MB/s. Sıra önemli değil; <code>c=1</code> referans noktanız. Her koşuyu en az 2 kez tekrarlamak daha sağlıklı olur (bu rapordaki tarama tek koşu; <code>c=16</code> birkaç kez tekrarlandı).</p>
+          </div>
+        </div>
+
+        <div class="step">
+          <span class="step-marker" aria-hidden="true">3</span>
+          <div class="step-body">
+            <h3 class="step-title">Gerçek gönderimi 8–12 parçayla yapın <span class="step-meta">günlük kullanım</span></h3>
+            <p>Testte en yüksek hız <code>c=16</code> ve <code>c=32</code>'de (19,8 MB/s) alındı; ancak <code>c=16</code>'da ara sıra 2 saniyelik FloodWait görüldü. Günlük kullanım için <strong>8–12</strong> daha az riskli ve pratikte aynı hızda: <code>c=8</code> 17,5, <code>c=10</code> 18,8, <code>c=16</code> 19,8 MB/s (<code>c=12</code> ölçülmedi; 10–16 arasında ~19 MB/s beklenir, tahmin). <code>c=24</code> ve üzeri gereksiz; <code>c=48</code>'de flood 9 kez görüldü ve hız 17,5 MB/s'ye düştü.</p>
+            <div class="code">
+              <div class="code-bar"><span class="code-label">terminal — gerçek gönderim (mesaj oluşturur)</span><button class="copy-btn" type="button" hidden>Kopyala</button></div>
+              <pre tabindex="0"><code>~/venvs/tg/bin/python arastirma/ornek_hizli_yukle.py /yol/bolum.mkv -100XXXXXXXXXX \
+  --topic &lt;konu_no&gt; --concurrency 8 --caption "Bölüm başlığı"</code></pre>
+            </div>
+            <p><code>-100XXXXXXXXXX</code> yerine kanal/sohbet kimliğini, <code>--topic</code> yerine forum konu numarasını yazın (forum değilse satırı kaldırın). Gerçek gönderimde mesaj oluşur: testte 256 MiB dosya, <code>c=16</code>, cryptg ile yükleme 12,98 sn, toplam 13,72 sn → <strong>18,7 MB/s</strong>.</p>
+          </div>
+        </div>
+
+        <div class="step">
+          <span class="step-marker" aria-hidden="true">4</span>
+          <div class="step-body">
+            <h3 class="step-title">Sınırları bilin, gereksiz ayarlarla uğraşmayın <span class="step-meta">karar</span></h3>
+            <ul>
+              <li><strong>Paralellik:</strong> Tek bağlantıda 8–16 parça (4–8 MiB uçuşta) en iyisi. Resmî istemcilerin bütçesi de bu aralıkta (TDLib 4 MiB, Android/tDesktop 8 MiB). 24+ parça ek kazanç getirmez.</li>
+              <li><strong>Çok bağlantı:</strong> Bu ortamda 2–4 bağlantı kazanç getirmedi (15,6–18,9 MB/s); aynı oturumu kopyalayıp çok istemci açmak <code>AUTH_KEY_<wbr>DUPLICATED</code> riski taşır. Başka bir ağda 8–10 MB/s'de plato yaparsanız çok bağlantılı bir istemci (teleproto, gotd, tdl) düşünülebilir.</li>
+              <li><strong>Dosya boyutu:</strong> Non-Premium sınırı 2.097.152.000 B (2000 MiB); 2 GiB sığmaz. Premium 4.194.304.000 B'ye (4000 MiB) kadar. 700 MB–1,9 GB sorunsuz.</li>
+              <li><strong>Flood:</strong> Kısa FloodWait'te bekleyin; betik otomatik uyur. <code>FLOOD_PREMIUM_WAIT</code> görürseniz darboğaz sunucudur: paralelliği artırmayın, azaltın ve bekleyin. Bu testte hiç görülmedi.</li>
+              <li><strong>Daha yükseği:</strong> Amsterdam'a 2–3 ms mesafedeki bir VPS'te aynı testi tekrarlayın. Sofya'dan DC4 zaten ~33–36 ms; plato büyük olasılıkla VPS→DC4 yolundan geliyor.</li>
+            </ul>
+            <div class="callout bad">
+              <p class="ct">Yapmayın</p>
+              <ul>
+                <li><code>--concurrency 48</code>: flood artıyor, hız düşüyor (17,5 MB/s).</li>
+                <li>Bu sunucuda çok bağlantı denemek: kazanç yok, <code>AUTH_KEY_<wbr>DUPLICATED</code> riski var.</li>
+                <li>2 GiB'lık dosyayı non-premium'a zorlamak: 4096 parça, 4000 sınırını aşar.</li>
+                <li>“Premium alınca her zaman 10× upload” beklentisi: 10×, throttle devreye girdiğinde anlam kazanır (bkz. 4. ve 9. bölüm).</li>
+                <li>Harici URL'yi 2–4 GB'lık kritik işte ana yol yapmak: kırılgan, boyut sınırı belgelenmemiş (bkz. 8. bölüm).</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <h3>Hızlı karar tablosu: belirti → yapılacak</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Hızlı karar tablosu">
+          <table class="mid decision">
+            <caption><strong>Tablo 1.</strong> Karşılaştığınız duruma göre öneri. “(bu sunucu)” etiketli satırlar bu testteki gözlemi, diğerleri genel deneyimi anlatır.</caption>
+            <thead>
+              <tr><th scope="col">Belirti</th><th scope="col">Yapılacak</th><th scope="col">Olası neden</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">2–3 MB/s, CPU dolu</th><td>cryptg kurun; sonra <code>--concurrency 8–12</code>.</td><td>cryptg yok + seri döngü</td></tr>
+              <tr><th scope="row">4–5 MB/s (<code>c=1</code>)</th><td>Paralelliği artırın: 8, 10, 16.</td><td>Tek parça uçuşta; istek başına gecikme tavanı</td></tr>
+              <tr><th scope="row">8–12'de 8–10 MB/s plato <span class="cell-note">(başka ağ/ortamda)</span></th><td>Çok bağlantılı istemci deneyin: teleproto, gotd <code>Uploader()</code>, tdl <code>--pool 16</code>. Kendi ağınızda ölçün.</td><td>Tek bağlantı veya rota tavanı</td></tr>
+              <tr><th scope="row">~19–20 MB/s plato <span class="cell-note">(bu sunucu)</span></th><td>Çok bağlantıyı zorlamayın; Amsterdam VPS'te aynı testi tekrarlayın.</td><td>VPS→DC4 yolu (~160–220 Mbps) veya DC4 tarafı</td></tr>
+              <tr><th scope="row">2 saniyelik FloodWait</th><td>Bekleyin (betik uyur); sıklaşırsa <code>--concurrency</code>'yi düşürün.</td><td>Kısa süreli hız sınırı</td></tr>
+              <tr><th scope="row"><code>FLOOD_PREMIUM_WAIT</code></th><td>X saniye bekleyip aynı parçayı tekrar gönderin; paralelliği azaltın; hacmi düşürün veya Premium. Paralelliği artırmak kötüleştirir.</td><td>Hesap bazlı throttle (resmî: “onlarca GB” sonrası)</td></tr>
+              <tr><th scope="row">2 GiB+ dosya reddediliyor</th><td>Premium (8000 parça) veya dosyayı bölün.</td><td>4000 parça sınırı (4096 parça gerekir)</td></tr>
+              <tr><th scope="row">“Premium aldım, 10× olmadı”</th><td>Beklentiyi düzeltin: asıl kazanç 4 GB dosya + throttle'ın kalkması. Plato ağ/DC ise Premium çözmez; farklı VPS/rota deneyin.</td><td>10× yalnızca throttle devreye girdiğinde; plato ağ/DC kaynaklı olabilir</td></tr>
+              <tr><th scope="row">Hız düşük, flood yok, CPU boş</th><td><code>ss -tin</code>, <code>mtr</code>, <code>eth0</code> örnekleyin; doğrudan ve tünelli ölçün; Amsterdam VPS relay düşünün.</td><td>Rota/ISP/DPI veya sunucu yükü</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">Kaynak: bu raporun 2–4. bölümleri; “başka ağ/ortam” satırları gotd/td PR #2008, Nekmo benchmark'ı ve topluluk raporlarına dayanır. Bu satırlar bu sunucuda ölçülmedi.</p>
+      </section>
+
+      <!-- ===================== 2. TEST SONUÇLARI ===================== -->
+      <section class="section" id="bolum-2" aria-labelledby="baslik-2">
+        <header class="sec-head">
+          <span class="sec-num" aria-hidden="true">02</span>
+          <div>
+            <p class="kicker">Ölçüm</p>
+            <h2 id="baslik-2">Test sonuçları: 2,4'ten 19,8 MB/s'ye</h2>
+          </div>
+        </header>
+        <p class="lead">16 Aralık 2026'da bu sunucudan, DC4'teki non-premium test hesabıyla <strong>256 MiB'lık rastgele bir dosya</strong> yüklendi. Tüm koşular <code>--test</code> modunda (mesaj göndermeden), aksi belirtilmedikçe <strong>tek bağlantı</strong> ve <strong>512 KiB</strong> parçayla yapıldı. 256 MiB = 268.435.456 B = 512 parça.</p>
+
+        <div class="legend-tags" aria-label="Kanıt etiketleri">
+          <span class="item"><span class="tag measure">Ölçüm</span> bu testte, bu makinede ölçüldü</span>
+          <span class="item"><span class="tag official">Resmî</span> Telegram dokümanı veya kaynak kodu</span>
+          <span class="item"><span class="tag community">Topluluk</span> üçüncü taraf raporu/benchmark</span>
+          <span class="item"><span class="tag estimate">Tahmin</span> model, hesap veya doğrusal çıkarım</span>
+          <span class="item muted">Mobilde geniş tabloları yana kaydırabilirsiniz.</span>
+        </div>
+
+        <h3>Tek bağlantı: eşzamanlı parça taraması</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Tek bağlantı test sonuçları tablosu">
+          <table class="wide">
+            <caption><strong>Tablo 2.</strong> 256 MiB, tek bağlantı, 512 KiB parça, <code>--test</code> modu. <code>c</code> = eşzamanlı parça sayısı; “uçuşta” = aynı anda yolda olan veri. Tüm satırlar bu testte ölçüldü.</caption>
+            <thead>
+              <tr><th scope="col">#</th><th scope="col">Koşul</th><th scope="col" class="num">Ortalama</th><th scope="col" class="num">Süre</th><th scope="col" class="num">Uçuşta</th><th scope="col">Not</th></tr>
+            </thead>
+            <tbody>
+              <tr><td class="num">1</td><th scope="row">cryptg yok, c=1 <span class="cell-note">mevcut hal</span></th><td class="num"><strong>2,4 MB/s</strong></td><td class="num">104,92 sn</td><td class="num">~0,5 MB</td><td>libssl AES + seri döngü; user CPU 54 sn.</td></tr>
+              <tr><td class="num">2</td><th scope="row">cryptg yok, c=8</th><td class="num"><strong>4,4 MB/s</strong></td><td class="num">58,49 sn</td><td class="num">~4 MB</td><td>CPU hâlâ ~53 sn; paralellik kısmen yardım etti.</td></tr>
+              <tr><td class="num">3</td><th scope="row">cryptg var, c=1</th><td class="num"><strong>4,5 MB/s</strong></td><td class="num">56,29 sn</td><td class="num">~0,5 MB</td><td>İstek başına gecikme tavanı; user CPU 12,7 sn.</td></tr>
+              <tr><td class="num">4</td><th scope="row">cryptg, c=4</th><td class="num"><strong>14,1 MB/s</strong></td><td class="num">18,13 sn</td><td class="num">~2 MB</td><td>İlk büyük sıçrama.</td></tr>
+              <tr><td class="num">5</td><th scope="row">cryptg, c=8</th><td class="num"><strong>17,5 MB/s</strong></td><td class="num">14,61 sn</td><td class="num">~4 MB</td><td>TDLib'in 4 MiB bütçesiyle aynı uçuşta.</td></tr>
+              <tr><td class="num">6</td><th scope="row">cryptg, c=10</th><td class="num"><strong>18,8 MB/s</strong></td><td class="num">13,64 sn</td><td class="num">~5 MB</td><td>—</td></tr>
+              <tr class="highlight"><td class="num">7</td><th scope="row">cryptg, c=16</th><td class="num"><strong>19,8 MB/s</strong></td><td class="num">12,96 sn</td><td class="num">~8 MB</td><td><strong>En iyi tek bağlantı.</strong> Varsayılan eşikle logda flood görünmedi.</td></tr>
+              <tr><td class="num">8</td><th scope="row">cryptg, c=16, flood eşiği 0</th><td class="num"><strong>19,2 MB/s</strong></td><td class="num">13,33 sn</td><td class="num">~8 MB</td><td>1× 2 sn FloodWait (parça 200).</td></tr>
+              <tr><td class="num">9</td><th scope="row">cryptg, c=16, tanılama</th><td class="num"><strong>19,7 MB/s</strong></td><td class="num">13,01 sn</td><td class="num">~8 MB</td><td>2 sn'lik FloodWait'ler: parça 200–205 ve 400–402 (logda 9 satır).</td></tr>
+              <tr><td class="num">10</td><th scope="row">cryptg, c=24</th><td class="num"><strong>18,9 MB/s</strong></td><td class="num">13,54 sn</td><td class="num">~12 MB</td><td>Logda flood satırı yok.</td></tr>
+              <tr><td class="num">11</td><th scope="row">cryptg, c=32</th><td class="num"><strong>19,8 MB/s</strong></td><td class="num">12,94 sn</td><td class="num">~16 MB</td><td>c=16 ile aynı hız; logda flood satırı yok.</td></tr>
+              <tr><td class="num">12</td><th scope="row">cryptg, c=48</th><td class="num"><strong>17,5 MB/s</strong></td><td class="num">14,63 sn</td><td class="num">~24 MB</td><td>2 sn'lik FloodWait'ler (logda 9 satır); süre uzadı.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note"><strong>Flood notu:</strong> <code>HIZ_FLOOD_THRESHOLD</code> (varsayılan 300 sn) betiğin Telethon'a verdiği “kısa flood'u sessizce uyu” eşiğidir. 0 yapılınca 2 sn'lik FloodWait'ler loga düşer; varsayılan eşikle sessizce uyutulmuş olabilirler. Bu yüzden “logda flood yok” satırları “hiç flood olmadı” anlamına gelmez. <code>FLOOD_PREMIUM_WAIT</code> hiçbir koşuda görülmedi. Ayrıntı için <code>arastirma/test-*.log</code>.</p>
+
+        <figure class="chart-fig" aria-labelledby="grafik-1-baslik">
+          <figcaption id="grafik-1-baslik"><strong>Grafik 1 — Eşzamanlı parça sayısına göre ortalama hız.</strong> 256 MiB, tek bağlantı (çok bağlantı ve gerçek gönderim ayrıca işaretli). Çubuklar 0–20 MB/s aralığına ölçeklendi; değerler sağda metin olarak da yazılı.
+            <span class="fig-sub">c = eşzamanlı parça sayısı. Kırmızı: cryptg yok; mavi: tek bağlantı + cryptg; mor: çok bağlantı; yeşil: gerçek gönderim.</span>
+          </figcaption>
+          <div class="chart" role="list" aria-label="Hız karşılaştırma çubukları">
+            <div class="bar-row baseline" role="listitem"><span class="bar-label">cryptg yok · c=1 <span class="muted">(önceki hal)</span></span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:12"></span></span><span class="bar-val">2,4 MB/s</span></div>
+            <div class="bar-row baseline" role="listitem"><span class="bar-label">cryptg yok · c=8</span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:22"></span></span><span class="bar-val">4,4 MB/s</span></div>
+            <div class="bar-row" role="listitem"><span class="bar-label">cryptg · c=1</span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:22.5"></span></span><span class="bar-val">4,5 MB/s</span></div>
+            <div class="bar-row" role="listitem"><span class="bar-label">cryptg · c=4</span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:70.5"></span></span><span class="bar-val">14,1 MB/s</span></div>
+            <div class="bar-row" role="listitem"><span class="bar-label">cryptg · c=8</span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:87.5"></span></span><span class="bar-val">17,5 MB/s</span></div>
+            <div class="bar-row" role="listitem"><span class="bar-label">cryptg · c=10</span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:94"></span></span><span class="bar-val">18,8 MB/s</span></div>
+            <div class="bar-row" role="listitem"><span class="bar-label"><strong>cryptg · c=16</strong> <span class="muted">(en iyi tek bağlantı)</span></span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:99"></span></span><span class="bar-val">19,8 MB/s</span></div>
+            <div class="bar-row" role="listitem"><span class="bar-label">cryptg · c=24</span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:94.5"></span></span><span class="bar-val">18,9 MB/s</span></div>
+            <div class="bar-row" role="listitem"><span class="bar-label">cryptg · c=32</span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:99"></span></span><span class="bar-val">19,8 MB/s</span></div>
+            <div class="bar-row" role="listitem"><span class="bar-label">cryptg · c=48 <span class="muted">(9 flood)</span></span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:87.5"></span></span><span class="bar-val">17,5 MB/s</span></div>
+            <div class="bar-row multi" role="listitem"><span class="bar-label">2 bağlantı × 4 parça</span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:78"></span></span><span class="bar-val">15,6 MB/s</span></div>
+            <div class="bar-row multi" role="listitem"><span class="bar-label">2 bağlantı × 8 parça</span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:94.5"></span></span><span class="bar-val">18,9 MB/s</span></div>
+            <div class="bar-row multi" role="listitem"><span class="bar-label">4 bağlantı × 4 parça</span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:89.5"></span></span><span class="bar-val">17,9 MB/s</span></div>
+            <div class="bar-row real" role="listitem"><span class="bar-label">Gerçek gönderim · c=16</span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:93.5"></span></span><span class="bar-val">18,7 MB/s</span></div>
+          </div>
+          <div class="legend" aria-hidden="true">
+            <span><i class="l-bad"></i>cryptg yok</span>
+            <span><i></i>tek bağlantı + cryptg</span>
+            <span><i class="l-multi"></i>çok bağlantı</span>
+            <span><i class="l-real"></i>gerçek gönderim</span>
+          </div>
+          <p class="fig-note">Grafikteki her değer, Tablo 2 ve Tablo 3'te metin olarak da bulunur. 19,8 MB/s ≈ 158 Mbps. c=24, c=32 ve c=16'daki “logda flood yok” satırları için yukarıdaki flood notuna bakın.</p>
+        </figure>
+
+        <h3>Çok bağlantı denemeleri: aynı 256 MiB, 16 parça</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Çok bağlantı test sonuçları tablosu">
+          <table class="cmp">
+            <caption><strong>Tablo 3.</strong> Aynı dosya, aynı toplam parça sayısı (16) farklı bağlantılara bölündü. <code>AUTH_KEY_<wbr>DUPLICATED</code> hiçbirinde görülmedi. Referans satırı Tablo 2'den.</caption>
+            <thead>
+              <tr><th scope="col">Kurulum</th><th scope="col" class="num">Hız</th><th scope="col" class="num">Toplam parça</th><th scope="col" class="num">Uçuşta</th><th scope="col" class="num">Süre</th><th scope="col">Not</th></tr>
+            </thead>
+            <tbody>
+              <tr class="highlight"><th scope="row"><strong>1 bağlantı × 16</strong> <span class="cell-note">referans (Tablo 2, satır 7)</span></th><td class="num"><strong>19,8 MB/s</strong></td><td class="num">16</td><td class="num">~8 MB</td><td class="num">12,96 sn</td><td>En yüksek.</td></tr>
+              <tr><th scope="row">2 bağlantı × 8</th><td class="num"><strong>18,9 MB/s</strong></td><td class="num">16</td><td class="num">~8 MB</td><td class="num">13,54 sn</td><td>Kazanç yok; aynı plato.</td></tr>
+              <tr><th scope="row">4 bağlantı × 4</th><td class="num"><strong>17,9 MB/s</strong></td><td class="num">16</td><td class="num">~8 MB</td><td class="num">14,27 sn</td><td>Kazanç yok; biraz daha yavaş.</td></tr>
+              <tr><th scope="row">2 bağlantı × 4</th><td class="num"><strong>15,6 MB/s</strong></td><td class="num">8</td><td class="num">~4 MB</td><td class="num">16,42 sn</td><td>Daha az uçuşta; c=8 tek bağlantıya benzer.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <figure class="chart-fig" aria-labelledby="grafik-2-baslik">
+          <figcaption id="grafik-2-baslik"><strong>Grafik 2 — Çok bağlantı işe yaramadı.</strong> 16 parçayı 2 veya 4 bağlantıya bölmek hızı artırmadı; aksine 1 bağlantı × 16 en hızlısı oldu. Çubuklar 0–20 MB/s aralığına ölçeklendi.
+            <span class="fig-sub">Aynı dosya (256 MiB), aynı toplam uçuşta (~8 MB), farklı bağlantı sayısı.</span>
+          </figcaption>
+          <div class="chart" role="list" aria-label="Çok bağlantı karşılaştırma çubukları">
+            <div class="bar-row real" role="listitem"><span class="bar-label"><strong>1 bağlantı × 16 parça</strong></span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:99"></span></span><span class="bar-val">19,8 MB/s</span></div>
+            <div class="bar-row multi" role="listitem"><span class="bar-label">2 bağlantı × 8 parça</span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:94.5"></span></span><span class="bar-val">18,9 MB/s</span></div>
+            <div class="bar-row multi" role="listitem"><span class="bar-label">4 bağlantı × 4 parça</span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:89.5"></span></span><span class="bar-val">17,9 MB/s</span></div>
+            <div class="bar-row multi" role="listitem"><span class="bar-label">2 bağlantı × 4 parça</span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:78"></span></span><span class="bar-val">15,6 MB/s</span></div>
+          </div>
+          <div class="legend" aria-hidden="true">
+            <span><i class="l-real"></i>tek bağlantı</span>
+            <span><i class="l-multi"></i>çok bağlantı</span>
+          </div>
+          <p class="fig-note">Yorum: darboğaz bağlantı başına değil, paylaşılan bir yerde (VPS→DC4 yolu veya DC4 tarafı). Ayrıntı 3.4'te.</p>
+        </figure>
+
+        <h3>Gerçek gönderim testleri</h3>
+        <div class="cards">
+          <article class="card good">
+            <span class="k"><span class="tag measure">Ölçüm</span> 256 MiB · c=16 · cryptg</span>
+            <h4>18,7 MB/s uçtan uca</h4>
+            <p>Yükleme <strong>12,98 sn</strong>, mesajın oluşmasıyla toplam <strong>13,72 sn</strong> → 18,7 MB/s. Dosya 268.435.456 B olarak gönderildi. <code>--test</code> 12,96 sn / 19,8 MB/s idi; gerçek gönderimde mesaj kurulumu ~0,7 sn ekliyor.</p>
+          </article>
+          <article class="card">
+            <span class="k"><span class="tag measure">Ölçüm</span> 52 KB MP4 · c=4</span>
+            <h4>Video akışı çalışıyor</h4>
+            <p>52 KB'lık MP4, video özniteliği + dosya adı + kapak (thumbnail) ile toplam <strong>0,60 sn</strong>'de gönderildi; <code>video/mp4</code> olarak işlendi. Küçük dosyada hız anlamsız; amaç video attribute/kapak yolunun çalıştığını görmek.</p>
+          </article>
+          <article class="card warn">
+            <span class="k">Dikkat</span>
+            <h4>Büyük kanalda video kuyruğu</h4>
+            <p>Video büyük bir kanala giderse Telegram sunucuda kalite dönüşümü yapar; mesaj <code>video_processing_pending</code> ile kısa süre gecikebilir. Bu, upload hızı değildir; “dosya yüklendi” ile “mesaj yayınlandı”yı ayrı ölçün.</p>
+          </article>
+        </div>
+
+        <div class="callout good">
+          <p class="ct">Bu bölümün sonucu</p>
+          <p><strong>Tek bağlantıda 8–16 parça (4–8 MiB uçuşta) en iyisi; plato ~19–20 MB/s (~160 Mbps).</strong> Daha fazla parça (24, 32, 48) veya daha fazla bağlantı (2, 4) kazanç sağlamıyor; c=48'de 2 sn'lik flood'lar 9 kez görülüyor ve süre 14,63 sn'ye çıkıyor. Çok bağlantı bu kurulumda gereksiz ve riskli. Gerçek gönderim, test hızının ~1 MB/s altında (18,7 MB/s) ve hâlâ eski halin ~7,8 katı.</p>
+        </div>
+      </section>
+
+      <!-- ===================== 3. NEDEN YAVAŞTI ===================== -->
+      <section class="section" id="bolum-3" aria-labelledby="baslik-3">
+        <header class="sec-head">
+          <span class="sec-num" aria-hidden="true">03</span>
+          <div>
+            <p class="kicker">Tanılama</p>
+            <h2 id="baslik-3">Neden yavaştı, neden ~20 MB/s'de durdu?</h2>
+          </div>
+        </header>
+        <p class="lead">Başlangıçta iki ayrı tavan üst üste bindi: <strong>(1)</strong> Telethon tek dosyada parçaları sırayla gönderiyordu; <strong>(2)</strong> cryptg olmadığı için şifreleme bu makinede ~5,9 MB/s'de kalıyordu. İkisi kalkınca hız ~8× arttı ve ~20 MB/s'lik yeni bir platoya oturdu. Platonun nedeni ise CPU veya kütüphane değil; ağ yolu/DC tarafı görünüyor.</p>
+
+        <h3>3.1 İki tavan: seri döngü + yavaş şifreleme</h3>
+        <div class="cards">
+          <article class="card">
+            <span class="card-num" aria-hidden="true">A</span>
+            <h4>Tavan 1 — Telethon seri çalışır</h4>
+            <p><code>upload_file</code> her parçayı <code>await</code> eder; aynı anda <strong>tek parça</strong> uçuşta olur. Büyük dosyada <code>send_file</code> 256 KiB parça seçer; DC4'e ~33 ms RTT ile teorik tavan ~7,8 MB/s'dir. Gerçekte istek başına gecikme + şifreleme ile <strong>2,4 MB/s</strong> ölçüldü (c=1, cryptg yok). 512 KiB parçada aynı seri döngü ~15,5 MB/s teorik tavana çıkar; ama <code>send_file</code> bunu seçmez.</p>
+            <p class="small muted">Çözüm: aynı bağlantıda N parçayı uçuşta tutmak (betik <code>asyncio.Semaphore</code> + raw <code>SaveBigFilePartRequest</code> kullanır).</p>
+          </article>
+          <article class="card">
+            <span class="card-num" aria-hidden="true">B</span>
+            <h4>Tavan 2 — cryptg yok</h4>
+            <p>Telethon her giden MTProto mesajını <strong>AES-IGE</strong> ile şifreler; bu iş olay döngüsünde senkron çalışır. cryptg yokken <code>libssl</code> yolu 512 KiB parçayı <strong>84,8 ms</strong>'de şifreler (5,9 MB/s); <code>libssl</code> bulunamazsa saf Python <code>pyaes</code> 2.275,8 ms (0,22 MB/s). Yani 512 KiB'lık parça şifrelenirken ağ turu ~36 ms; CPU ağdan yavaş.</p>
+            <p class="small muted">Çözüm: <code>pip install cryptg</code> → 1,0–1,6 ms/parça, ~320–540 MB/s.</p>
+          </article>
+        </div>
+
+        <div class="table-wrap" tabindex="0" role="region" aria-label="AES şifreleme arka uçları tablosu">
+          <table class="cmp">
+            <caption><strong>Tablo 4.</strong> AES-IGE şifreleme arka uçları, 512 KiB parça başına. Bu makinede ölçüldü; tek çekirdek, Python 3.10, Telethon 1.46.0. <span class="tag measure">Ölçüm</span></caption>
+            <thead>
+              <tr><th scope="col">Arka uç</th><th scope="col" class="num">Hız</th><th scope="col" class="num">512 KiB şifreleme</th><th scope="col">Not</th></tr>
+            </thead>
+            <tbody>
+              <tr class="highlight"><th scope="row"><strong>cryptg</strong> <span class="cell-note">önerilen</span></th><td class="num"><strong>~320–540 MB/s</strong></td><td class="num">~1,0–1,6 ms</td><td>Telethon otomatik kullanır. Testte 0.5.2; PyPI güncel 0.6.1.</td></tr>
+              <tr><th scope="row">libssl <span class="cell-note">mevcut venv'in yolu</span></th><td class="num"><strong>5,9 MB/s</strong></td><td class="num">84,8 ms</td><td>OpenSSL <code>AES_ige_encrypt</code> + ctypes; decrypt 87,2 ms → 5,7 MB/s.</td></tr>
+              <tr><th scope="row">pyaes <span class="cell-note">saf Python</span></th><td class="num"><strong>0,22 MB/s</strong></td><td class="num">2.275,8 ms</td><td>libssl bulunamazsa düşülen yedek yol; pratikte kullanılamaz.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">cryptg, libssl'e göre ~50–90×, pyaes'e göre ~1.450–2.450× daha hızlı. Diğer makinelerde libssl yolu daha hızlı olabilir; cryptg'nin kazancı yön olarak güvenilir, mutlak sayılar makineye özgüdür. Hızlar kaynaklardaki MB/s birimiyle; 1 MB/s ≈ 8 Mbps.</p>
+
+        <figure class="chart-fig chart--aes" aria-labelledby="grafik-3-baslik">
+          <figcaption id="grafik-3-baslik"><strong>Grafik 3 — Bir 512 KiB parçayı şifrelemek ne kadar sürer?</strong> Kısa çubuk = iyi. cryptg'in çubuğu neredeyse görünmez, çünkü iş ~1 ms sürüyor. Sağdaki hız değerleri aynı ölçümün karşılığıdır.
+            <span class="fig-sub">Çubuk uzunluğu süreyle orantılı (0–2.276 ms); ölçüm: bu makine, tek çekirdek.</span>
+          </figcaption>
+          <div class="chart" role="list" aria-label="AES şifreleme süresi karşılaştırma çubukları">
+            <div class="bar-row aes-pyaes" role="listitem"><span class="bar-label">pyaes <span class="muted">(saf Python)</span></span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:100"></span></span><span class="bar-val"><span>2.276 ms</span><small>0,22 MB/s</small></span></div>
+            <div class="bar-row aes-libssl" role="listitem"><span class="bar-label">libssl <span class="muted">(mevcut yol)</span></span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:3.7"></span></span><span class="bar-val"><span>85 ms</span><small>5,9 MB/s</small></span></div>
+            <div class="bar-row aes-cryptg" role="listitem"><span class="bar-label"><strong>cryptg</strong> <span class="muted">(kurulunca)</span></span><span class="bar-track" aria-hidden="true"><span class="bar-fill" style="--v:0.06"></span></span><span class="bar-val"><span>~1–1,6 ms</span><small>~320–540 MB/s</small></span></div>
+          </div>
+          <p class="fig-note">Bu üç değer Tablo 4'te de yazılıdır. Şifreleme CPU'da tek çekirdekte çalışır; 4 vCPU'da yükleme sırasında ffmpeg/transcode gibi işler yapmak bu tavanı yeniden düşürebilir.</p>
+        </figure>
+
+        <h3>3.2 RTT ve “uçuşta” modeli: hız ≈ uçuştaki bayt / RTT</h3>
+        <p>Tek bağlantıda aynı anda yolda <strong>B</strong> bayt varsa ve gidiş-dönüş süresi <strong>R</strong> ise üst sınır kabaca <code>B / R</code>'dir. 512 KiB parçayla 16 parça uçuşta = 8 MiB; 33–36 ms RTT'de bu ~230–250 MB/s'lik teorik bir tavana denk gelir. Ama bu tavan yalnızca <em>hat sınırsızsa</em> geçerlidir; TCP penceresi, kayıp, sunucu işlem süresi ve DC yolu devreye girince gerçekleşen ~20 MB/s olur.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="RTT ve uçuşta modeli tablosu">
+          <table class="wide">
+            <caption><strong>Tablo 5.</strong> Senaryo, bu testte ölçülen hız, teorik tavan ve uçuşta kalan veri (33 ms RTT, sınırsız hat varsayımı). Teorik değerler <span class="tag estimate">Tahmin</span> / model; ölçülenler <span class="tag measure">Ölçüm</span>.</caption>
+            <thead>
+              <tr><th scope="col">Senaryo</th><th scope="col">Bu testte ölçülen / not</th><th scope="col" class="num">Teorik tavan</th><th scope="col" class="num">Uçuşta</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Telethon seri, 256 KiB parça</th><td><strong>2,4 MB/s</strong> (cryptg yok, c=1) — şifreleme tavanı baskın.</td><td class="num">~7,8 MB/s</td><td class="num">~0,25 MB</td></tr>
+              <tr><th scope="row">Telethon seri, 512 KiB parça</th><td><strong>4,5 MB/s</strong> (cryptg var, c=1) — istek başına gecikme tavanı.</td><td class="num">~15,5 MB/s</td><td class="num">~0,5 MB</td></tr>
+              <tr><th scope="row">4 parça</th><td><strong>14,1 MB/s</strong> (c=4, cryptg).</td><td class="num">~60 MB/s</td><td class="num">~2 MB</td></tr>
+              <tr><th scope="row">8 parça</th><td><strong>17,5 MB/s</strong> (c=8, cryptg).</td><td class="num">~125 MB/s</td><td class="num">~4 MB</td></tr>
+              <tr><th scope="row">10 parça</th><td><strong>18,8 MB/s</strong> (c=10, cryptg).</td><td class="num">~160 MB/s</td><td class="num">~5 MB</td></tr>
+              <tr><th scope="row">16 parça</th><td><strong>19,8 MB/s</strong> (c=16, cryptg) — plato.</td><td class="num">~230–250 MB/s</td><td class="num">~8 MB</td></tr>
+              <tr><th scope="row">TDLib 8 parça / 4–8 bağlantı</th><td>gotd 2026 üretim ölçümü: 12–14 MiB/s (16 bağlantı); ortam değişken. <span class="tag community">Topluluk</span></td><td class="num">~120 MB/s</td><td class="num">~4 MB</td></tr>
+              <tr><th scope="row">Host uplink (Cloudflare, SOF)</th><td><strong>75–86 MB/s</strong> ölçüldü; SOF colo'suna gitti, DC4 yolu için temsili değil.</td><td class="num">—</td><td class="num">—</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">Teorik değerler 33 ms RTT ve sınırsız hat varsayımıyla hesaplanmıştır; 36 ms'de ~%10 daha düşük olur. Amaç “ulaşılabilir hedef” değil, neden 20 MB/s'de durduğumuzu ayırt etmek. Uçuşta değerleri 512 KiB × parça sayısıdır.</p>
+
+        <h3>3.3 ~20 MB/s platosu: ne oldu?</h3>
+        <p>c=16 ve c=32 aynı 19,8 MB/s'yi verdi; c=24 18,9; c=48 17,5; 2–4 bağlantı 15,6–18,9. Hiçbir kurulum 20 MB/s'yi geçmedi. Yani darboğaz <strong>bağlantı başına değil, paylaşılan bir yerde</strong>. Yükleme sırasında toplanan tanılama:</p>
+        <div class="cards">
+          <article class="card">
+            <span class="k">TCP — <code>ss -tin</code></span>
+            <h4>Pencere dolu, rtt ~36,6 ms</h4>
+            <p><code>cwnd: 2674</code> (~3,3 MB), <code>rtt: 36,6 ms</code>, <code>unacked: 538</code>, <code>Send-Q: 528 KB</code>, <code>rwnd_limited: ~%30</code>, <code>app_limited</code>, <code>busy: 6,5 sn</code>. Yani bağlantı “aç” değil, uygulama/sunucu geri bildirimiyle sınırlı görünüyor.</p>
+          </article>
+          <article class="card">
+            <span class="k">BBR + <code>eth0</code></span>
+            <h4>~158–179 Mbps civarı</h4>
+            <p>BBR <code>bw</code> 223–235 Mbps, <code>delivery_rate</code> 223–234 Mbps; ancak <code>eth0</code> tx örneklemesi <strong>179 Mbps</strong> (~22 MB/s), test ortalaması <strong>158 Mbps</strong> (19,8 MB/s). Yani TCP'nin bildirdiği teslim hızı, uçtan uca görülenin üzerinde.</p>
+          </article>
+          <article class="card">
+            <span class="k">Cloudflare + <code>mtr</code></span>
+            <h4>SOF colo tuzağı</h4>
+            <p>Hızlı görünen 75–86 MB/s'lik uplink testi Cloudflare'in <strong>SOF (Sofya)</strong> noktasına gitti; Sofya→Amsterdam/DC4 yolu için temsili değil. <code>mtr</code> ilk atlamada (AS203380) 37–245 ms jitter gösteriyor; DC4'e ~36 ms.</p>
+          </article>
+          <article class="card">
+            <span class="k">Flood</span>
+            <h4>Premium throttle değil</h4>
+            <p><code>FLOOD_PREMIUM_WAIT</code> hiç görülmedi. Yalnızca 2 saniyelik genel FloodWait'ler oldu (eşik 0 yapılan koşularda c=16'da 1–9, c=48'de 9 kez). Yani plato “premium throttle”a benzemiyor.</p>
+          </article>
+          <article class="card">
+            <span class="k">Çok bağlantı</span>
+            <h4>Toplam hız artmadı</h4>
+            <p>2–4 bağlantıda toplam hızın artmaması, tavanın bağlantı başına olmadığını gösteriyor: paylaşılan bir sınır (hesap/DC veya Sofya→Amsterdam yolu) devrede. Bu yüzden “daha çok bağlantı” bu ortamda çözüm değil.</p>
+          </article>
+          <article class="card">
+            <span class="k">Kanıt düzeyi</span>
+            <h4>Kesin ayrım için ek test</h4>
+            <p>Plato büyük olasılıkla VPS→DC4 yolu (~160–220 Mbps) veya DC4 sunucu tarafından. Hangisi olduğunu ayırmak için Amsterdam'daki (2–3 ms) bir VPS'ten aynı test tekrarlanmalı. Bu rapor bunu <strong>ölçmedi</strong>; yorumdur.</p>
+          </article>
+        </div>
+        <div class="callout tip">
+          <p class="ct">Pratik yorum</p>
+          <p>Bu VPS + bu hesap için ulaşılan en yüksek hız <strong>~20 MB/s</strong>. cryptg + 8–16 paralel parçayla mevcut halin ~8 katı: 700 MB'lık bir bölüm ~5 dakika yerine <strong>~35–40 saniye</strong> (tahmin; ölçülen 256 MiB hızından doğrusal). Daha yükseği için uploader'ı DC4'e yakın (Amsterdam; 2–3 ms) ve daha iyi uplink'li bir VPS'e taşıyıp aynı testi orada tekrarlamak gerekir. Premium'un bu plato üzerindeki etkisi bu testte ölçülmedi; hesap non-premiumdu ve plato bir hesap throttle'ına benzemiyor.</p>
+        </div>
+      </section>
+
+      <!-- ===================== 4. TELEGRAM LİMİTLERİ ===================== -->
+      <section class="section" id="bolum-4" aria-labelledby="baslik-4">
+        <header class="sec-head">
+          <span class="sec-num" aria-hidden="true">04</span>
+          <div>
+            <p class="kicker">Sınırlar</p>
+            <h2 id="baslik-4">Telegram limitleri: “2 GB” aslında 2000 MiB</h2>
+          </div>
+        </header>
+        <p class="lead">“2 GB / 4 GB” etiketleri yuvarlanmıştır. Gerçek sınır bayt değil <strong>parça sayısıdır</strong>: Non-Premium'da 4000 × 512 KiB = <strong>2.097.152.000 B</strong> (2000 MiB), Premium'da 8000 × 512 KiB = <strong>4.194.304.000 B</strong> (4000 MiB). Bu yüzden 2 GiB'lık (2.147.483.648 B) bir dosya “2 GB” sınırına sığmaz.</p>
+
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Dosya boyutu limitleri tablosu">
+          <table class="cmp">
+            <caption><strong>Tablo 6.</strong> Resmî limitler; kaynak: <a class="url-link" href="https://core.telegram.org/api/config">core.telegram.org/api/config</a> ve <a class="url-link" href="https://core.telegram.org/api/files">api/files</a>, TDLib <code>PartsManager.h</code>. <span class="tag official">Resmî</span></caption>
+            <thead>
+              <tr><th scope="col">Hesap</th><th scope="col" class="num">Parça</th><th scope="col" class="num">Bayt</th><th scope="col" class="num">MiB</th><th scope="col" class="num">GB (ondalık)</th><th scope="col" class="num">GiB</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Non-Premium</th><td class="num">4.000</td><td class="num"><strong>2.097.152.000</strong></td><td class="num">2.000 MiB</td><td class="num">≈ 2,10 GB</td><td class="num">≈ 1,95 GiB</td></tr>
+              <tr class="highlight"><th scope="row">Premium</th><td class="num">8.000</td><td class="num"><strong>4.194.304.000</strong></td><td class="num">4.000 MiB</td><td class="num">≈ 4,19 GB</td><td class="num">≈ 3,91 GiB</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">512 KiB = 524.288 B. TDLib <code>MAX_FILE_SIZE</code> = 512 KiB × 8000 = 4.194.304.000 B; Android <code>DEFAULT_MAX_FILE_SIZE</code> = 1024 × 1024 × 2000 = 2.097.152.000 B. “2 GB” etiketi 2000 MiB'yi, “4 GB” etiketi 4000 MiB'yi anlatır.</p>
+
+        <div class="callout warn">
+          <p class="ct">En sık karışan nokta</p>
+          <ul>
+            <li><strong>2 GiB = 2.147.483.648 B</strong> → 4096 parça → <strong>non-premium'a sığmaz</strong> (4000 sınırı; 96 parça aşar).</li>
+            <li><strong>2 GB (ondalık) = 2.000.000.000 B</strong> → 3815 parça → <strong>sığar</strong>.</li>
+            <li><strong>4 GiB = 4.294.967.296 B</strong> → 8192 parça → <strong>Premium'a da sığmaz</strong> (8000 sınırı).</li>
+            <li><strong>4 GB (ondalık) = 4.000.000.000 B</strong> → 7630 parça → <strong>Premium'a sığar</strong>.</li>
+          </ul>
+        </div>
+
+        <h3>Hangi dosya sığar? (512 KiB parça)</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Dosya boyutlarına göre parça sayısı ve uyum tablosu">
+          <table class="wide">
+            <caption><strong>Tablo 7.</strong> 512 KiB parçayla parça sayısı ve sınırlara uyum. Parça sayısı = <code>ceil(bayt / 524.288)</code>; bu raporda hesaplandı. <span class="tag estimate">Hesap</span> Uyum sütunları resmî 4000/8000 sınırına göredir.</caption>
+            <thead>
+              <tr><th scope="col">Dosya</th><th scope="col">Non-Premium</th><th scope="col">Premium</th><th scope="col" class="num">Parça</th><th scope="col" class="num">Bayt</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">256 MiB <span class="cell-note">test dosyası</span></th><td><span class="good-text">✓ Sığar</span></td><td><span class="good-text">✓ Sığar</span></td><td class="num">512</td><td class="num">268.435.456</td></tr>
+              <tr><th scope="row">700 MB</th><td><span class="good-text">✓ Sığar</span></td><td><span class="good-text">✓ Sığar</span></td><td class="num">1.336</td><td class="num">700.000.000</td></tr>
+              <tr><th scope="row">2 GB (ondalık)</th><td><span class="good-text">✓ Sığar</span></td><td><span class="good-text">✓ Sığar</span></td><td class="num">3.815</td><td class="num">2.000.000.000</td></tr>
+              <tr><th scope="row">2 GiB</th><td><span class="bad-text">✗ Sığmaz</span> <span class="cell-note">96 parça aşar</span></td><td><span class="good-text">✓ Sığar</span></td><td class="num">4.096</td><td class="num">2.147.483.648</td></tr>
+              <tr><th scope="row">2,1 GB (ondalık)</th><td><span class="bad-text">✗ Sığmaz</span> <span class="cell-note">6 parça aşar</span></td><td><span class="good-text">✓ Sığar</span></td><td class="num">4.006</td><td class="num">2.100.000.000</td></tr>
+              <tr><th scope="row">3 GB (ondalık)</th><td><span class="bad-text">✗ Sığmaz</span> <span class="cell-note">1.723 parça aşar</span></td><td><span class="good-text">✓ Sığar</span></td><td class="num">5.723</td><td class="num">3.000.000.000</td></tr>
+              <tr><th scope="row">4 GB (ondalık)</th><td><span class="bad-text">✗ Sığmaz</span></td><td><span class="good-text">✓ Sığar</span></td><td class="num">7.630</td><td class="num">4.000.000.000</td></tr>
+              <tr><th scope="row">4.194.304.000 B <span class="cell-note">Premium üst sınır</span></th><td><span class="bad-text">✗ Sığmaz</span></td><td><span class="good-text">✓ Sığar</span> <span class="cell-note">tam sınır</span></td><td class="num">8.000</td><td class="num">4.194.304.000</td></tr>
+              <tr><th scope="row">4 GiB</th><td><span class="bad-text">✗ Sığmaz</span></td><td><span class="bad-text">✗ Sığmaz</span> <span class="cell-note">192 parça aşar</span></td><td class="num">8.192</td><td class="num">4.294.967.296</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout bad">
+          <p class="ct">3 GB dosya “2 GB”a sığmaz</p>
+          <p>3 GB'lık (3.000.000.000 B) bir bölüm 512 KiB parçayla <strong>5.723 parça</strong> eder; Non-Premium 4.000'de durur. Premium'da 8.000 parça hakkı olduğu için 3 GB <strong>sığar</strong> (5.723 ≤ 8.000). 2 GiB'ı non-premium'a sokmanın yolu yoktur; 512 KiB'tan küçük parça kullanmak sınırı daha da düşürür (aşağıdaki tablo).</p>
+        </div>
+
+        <h3>Parça boyutu neden 512 KiB olmalı?</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Parça boyutu ve dosya sınırı tablosu">
+          <table class="cmp">
+            <caption><strong>Tablo 8.</strong> Aynı parça sayısıyla daha küçük parça = daha küçük dosya sınırı. <span class="tag official">Resmî</span> parça kuralları: <code>part_size % 1024 == 0</code>, <code>524288 % part_size == 0</code>; 512 KiB üstü <code>FILE_PART_TOO_BIG</code>.</caption>
+            <thead>
+              <tr><th scope="col">Parça boyutu</th><th scope="col" class="num">Non-Premium (4.000 parça)</th><th scope="col" class="num">Premium (8.000 parça)</th><th scope="col">Not</th></tr>
+            </thead>
+            <tbody>
+              <tr class="highlight"><th scope="row"><strong>512 KiB</strong></th><td class="num"><strong>2.000 MiB</strong> · 2.097.152.000 B</td><td class="num"><strong>4.000 MiB</strong> · 4.194.304.000 B</td><td><strong>Maksimum ve önerilen.</strong> 2 GB üstü dosyada zorunlu.</td></tr>
+              <tr><th scope="row">256 KiB</th><td class="num">1.000 MiB</td><td class="num">2.000 MiB</td><td>Aynı parça sayısıyla sınır yarıya iner.</td></tr>
+              <tr><th scope="row">128 KiB</th><td class="num">500 MiB</td><td class="num">1.000 MiB</td><td>Sınır dörtte bire iner.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">Küçük dosyalarda (ör. 10 MiB altı) daha küçük parça mantıklı olabilir; resmî istemciler dosya boyutuna göre 32/64/128/256/512 KiB seçer. Amaç en büyük dosya sınırıysa 512 KiB kullanın. >10 MiB dosyalar <code>upload.saveBigFilePart</code> + <code>inputFileBig</code>, ≤10 MiB dosyalar <code>upload.saveFilePart</code> + <code>inputFile</code> (MD5 opsiyonel) kullanır; tDesktop 30 MiB'a kadar <code>saveFilePart</code> kullanır, TDLib geçmiş importunda 10–30 MiB arasını <code>saveFilePart</code> yapar (belgelenmemiş genişletme). Testteki 256 MiB dosya 512 parçayla <code>saveBigFilePart</code> yolundan gitti.</p>
+
+        <h3>Premium, 10× ve <code>FLOOD_PREMIUM_WAIT</code></h3>
+        <div class="cards">
+          <article class="card">
+            <span class="k"><span class="tag official">Resmî</span> config varsayılanı</span>
+            <h4>10× ne demek?</h4>
+            <p><code>upload_premium_speedup_upload = 10</code>, <code>upload_premium_speedup_download = 10</code>. Premium SSS'de öne çıkan hız maddesi <strong>indirme</strong>; upload tarafında asıl fark <strong>4 GB dosya</strong> ve <code>FLOOD_PREMIUM_WAIT</code> limitinin kalkması. “Premium alınca upload her zaman 10× olur” abartılıdır; doğrusu “throttle devreye girdiğinde limiti kaldırır / 10×'e kadar avantaj sağlar”. Eşik altında ek hız garantisi yok.</p>
+          </article>
+          <article class="card">
+            <span class="k"><span class="tag official">Resmî</span> hata 420</span>
+            <h4><code>FLOOD_PREMIUM_WAIT_X</code></h4>
+            <p>“Hız sınırlandı çünkü hesapta Premium yok; isteği X saniye sonra tekrar et.” Resmî doküman: <em>“This error can only be received when the user has uploaded tens of gigabytes or more.”</em> Yani normal (birkaç GB) kullanımda beklenmez; eşik yayınlanmamıştır ve hesap geçmişine göre değişebilir. Toplulukta 1,95 GB'lık dosyada 15 sn bekleme raporu var (resmî ifadeyle çelişiyor).</p>
+          </article>
+          <article class="card">
+            <span class="k"><span class="tag measure">Bu test</span> 256 MiB, tek dosya</span>
+            <h4>Hiç görülmedi</h4>
+            <p>Test boyunca <code>FLOOD_PREMIUM_WAIT</code> yok. Yalnızca 2 saniyelik genel FloodWait'ler oldu. Yani 19,8 MB/s platosu bir “premium throttle” değil. Yine de bu, hesabın ileride throttle görmeyeceği anlamına gelmez; eşik hesap geçmişine bağlı.</p>
+          </article>
+        </div>
+        <div class="callout tip">
+          <p class="ct"><code>FLOOD_PREMIUM_WAIT</code> görürseniz</p>
+          <ul>
+            <li>Aynı parçayı X saniye sonra tekrar gönderin; dosyayı sıfırdan başlatmayın (betik bunu yapar).</li>
+            <li>Paralelliği azaltın, bağlantı sayısını düşürün; paralelliği artırmak flood'u kötüleştirir.</li>
+            <li>Darboğaz sunucudur; uzun vadede hacmi düşürün veya Premium'u değerlendirin. Bu hata bir “saniyede X MB” tavanı değil, istek bazlı geciktirmedir; hızı 10×'e kadar düşürebilir.</li>
+          </ul>
+        </div>
+
+        <h3>Diğer bilinmesi gerekenler</h3>
+        <ul>
+          <li><strong>Parça ömrü:</strong> Yüklenen parçalar sunucuda dakikalar–saatler arası tutulur. Yükleme bitince <code>sendMedia</code>'yı geciktirmeyin; <code>FILE_PART_X_MISSING</code> gelirse o parçayı yeniden gönderin.</li>
+          <li><strong>Resmî performans reçetesi:</strong> <a class="url-link" href="https://core.telegram.org/api/files">api/files</a> “X parça aynı anda” ve “Y ayrı çağrı kuyruğu, ayrı TCP bağlantıları” diyor; X ve Y ayarlanabilir. <code>invokeAfterMsgs</code> kullanılmamalıdır; parçaları sıraya sokar.</li>
+          <li><strong>Kullanıcı hesabı için resmî mesaj/saniye limiti yayınlanmadı;</strong> belgelenen mekanizmalar <code>FLOOD_WAIT</code>, <code>FLOOD_PREMIUM_WAIT</code>, <code>PEER_FLOOD</code> gibi hatalardır. <code>allow_paid_floodskip</code> yalnızca bot yayıncılığı içindir (1000 mesaj/sn'ye kadar, mesaj başına 0,1 Stars); dosya upload hızıyla ilgisi yoktur.</li>
+          <li><strong>Büyük kanala video:</strong> <code>video_processing_pending</code> kuyruğu yayını geciktirebilir; upload hızıyla karıştırmayın.</li>
+          <li><strong>Canlı değerler:</strong> 4000/8000 <code>api/config</code> varsayılanlarıdır; sunucunun <code>help.getAppConfig</code> ile gönderdiği değerler farklı olabilir. Parça sayısı sunucu tarafından <code>FILE_PARTS_INVALID</code> ile de reddedilebilir. Test 256 MiB'da 512 parça kullandı; sınırla karşılaşmadı.</li>
+        </ul>
+      </section>
+
+      <!-- ===================== 5. RESMÎ İSTEMCİLER ===================== -->
+      <section class="section" id="bolum-5" aria-labelledby="baslik-5">
+        <header class="sec-head">
+          <span class="sec-num" aria-hidden="true">05</span>
+          <div>
+            <p class="kicker">Referans davranış</p>
+            <h2 id="baslik-5">Resmî istemciler ne yapıyor?</h2>
+          </div>
+        </header>
+        <p class="lead">Telegram'ın kendi uygulamalarında “Mbps ayarı” yoktur. Hız; parça boyutu × eşzamanlı parça × bağlantı sayısı ve ağ tarafından belirlenir. Aşağıdaki tablo; TDLib, Android, tDesktop, iOS, WebK ve WebA kaynak kodundan (WebA için canlı bundle'dan) çıkarıldı. Hepsi upload'ı <strong>ana DC'ye</strong> yapar ve 512 KiB üst sınırdır.</p>
+
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Resmî istemciler karşılaştırma tablosu">
+          <table class="wide clients">
+            <caption><strong>Tablo 9.</strong> Resmî istemcilerin upload davranışı (16 Aralık 2026 master/kaynak kodu; WebA kaynak kapalı, canlı bundle). “in-flight” = aynı anda yolda olan toplam veri. Parça boyutu ve big eşiği “Not” sütununda; eşzamanlı parça sayıları 512 KiB'a göredir. <span class="tag official">Resmî</span></caption>
+            <thead>
+              <tr><th scope="col">İstemci</th><th scope="col" class="num">Eşzamanlı parça</th><th scope="col" class="num">Toplam in-flight</th><th scope="col">Upload bağlantısı</th><th scope="col">Not (parça boyutu / big eşiği)</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">TDLib</th><td class="num">8</td><td class="num"><strong>4 MiB</strong></td><td>4 (DC2/4, non-premium, <code>tmp_sessions ≤ 1</code>) / 8</td><td>Parça 64→512 KiB; big 10 MiB. Muhafazakâr: 4 MiB bütçe. Genel <code>uploadFile</code> yok; <code>sendMedia</code> içindeki <code>InputFile</code> arka planda yüklenir.</td></tr>
+              <tr><th scope="row">Android</th><td class="num">16</td><td class="num"><strong>8 MiB</strong></td><td>4 / 8 (Premium)</td><td>Parça 128 KB (küçük) / 512 KB (büyük); big 10 MiB. 16 parçayı bağlantılara en az uçuşta olana göre dağıtır.</td></tr>
+              <tr><th scope="row">tDesktop</th><td class="num">2–16</td><td class="num"><strong>8 MiB</strong> (8 × 1 MiB)</td><td>1→8 (adaptif)</td><td>Parça 32→512 KiB; big 30 MiB. İstekler &lt;1 sn dönerse yeni bağlantı ekler, ≥8 sn sürerse azaltır; 1 bağlantıyla başlar.</td></tr>
+              <tr><th scope="row">iOS</th><td class="num">3 <span class="cell-note">tek dosya</span></td><td class="num"><strong>~1,5 MiB</strong></td><td>dosya başına ≤3; hedef başına ≤4 worker</td><td>Parça 512 KiB (büyük); big 10 MiB. Tek dosyada en düşük paralellik; çok dosyada 4 bağlantı × 3 istek = 12'ye kadar.</td></tr>
+              <tr><th scope="row">WebK (tweb)</th><td class="num">9 / 56</td><td class="num"><strong>4,5 / 28 MiB</strong></td><td>3 / 6 (Premium)</td><td>Parça 64→512 KiB; big 10 MiB. Premium'da en yüksek bütçe (28 MiB); 60 sn üstü flood'u hata sayar (kod davranışı).</td></tr>
+              <tr><th scope="row">WebA</th><td class="num">24 / 48 <span class="cell-note">kararlı; başlangıç 6/12</span></td><td class="num"><strong>12 / 24 MiB</strong></td><td>3 / 6 (Premium)</td><td>Parça 128/256/512 KB; big 10 MiB. Bağlantı başına en fazla 4 MiB; 1 MiB'den teslim hızına göre 4 MiB'a çıkar.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">Bağlantı sayıları “non-premium / premium” olarak yazılmıştır. TDLib'in 8 oturumu Premium'da veya DC2/DC4 dışındaki DC'lerde devreye girer; 4 MiB toplam bütçesi değişmez. Parça boyutları dosya boyutuna göre seçilir; tabloda 512 KiB parçadaki eşzamanlı parça sayısı verilmiştir.</p>
+
+        <div class="cards">
+          <article class="card accent">
+            <span class="k">Çıkarım 1</span>
+            <h4>8–16 parça “aşırı” değil</h4>
+            <p>8 parça = 4 MiB uçuşta (TDLib'in toplam bütçesi), 16 parça = 8 MiB (Android ve tDesktop'un bütçesi). Bu testte en iyi sonuçlar tam da bu aralıkta (8–16 parça) alındı. Yani önerilen ayar, resmî istemcilerin bütçe aralığıyla uyumlu.</p>
+          </article>
+          <article class="card">
+            <span class="k">Çıkarım 2</span>
+            <h4>Hiçbiri DC seçmiyor</h4>
+            <p>TDLib <code>DcId::main()</code>, tDesktop <code>uploadDcId()</code>, Android ana DC, iOS <code>.main</code>, WebK <code>baseDcId</code>, WebA <code>session.dcId</code>: hepsi upload'ı ana DC'ye yapar. “Daha hızlı DC'ye yükle” diye bir seçenek yoktur; dosya o DC'de saklanır.</p>
+          </article>
+          <article class="card">
+            <span class="k">Çıkarım 3</span>
+            <h4>Çok bağlantı neden onlarda var, bizde kazanç yok?</h4>
+            <p>Onların 3–8 bağlantısı, farklı ağlarda RTT ve bağlantı başına tavanı aşmak için tasarlanmış. Bu testte 2–4 bağlantı toplam hızı artırmadı; çünkü darboğaz bağlantı başına değil, paylaşılan yolda/DC'de. Aynı tasarımı daha iyi bir rotada denemek anlamlı olabilir; bu VPS'te değil.</p>
+          </article>
+          <article class="card">
+            <span class="k">Çıkarım 4</span>
+            <h4>Paradoks: en düşük iOS, en yüksek WebK/WebA</h4>
+            <p>iOS tek dosyada yalnızca 3 parça (1,5 MiB) kullanır; WebK Premium 56 parça (28 MiB), WebA Premium 48 parça (24 MiB). Bu, “resmî istemci”nin tek bir tarifi olmadığını; cihaz ve ağ koşullarına göre bütçenin değiştiğini gösterir. Bizim 8–16 parçalık ayar, bu aralığın alt-orta kısmında ve güvenli.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- ===================== 6. KÜTÜPHANELER ===================== -->
+      <section class="section" id="bolum-6" aria-labelledby="baslik-6">
+        <header class="sec-head">
+          <span class="sec-num" aria-hidden="true">06</span>
+          <div>
+            <p class="kicker">Araçlar</p>
+            <h2 id="baslik-6">Kütüphaneler: kim gerçekten paralel?</h2>
+          </div>
+        </header>
+        <p class="lead">Telethon varsayılan olarak tek dosyayı seri yükler; bu rapordaki betik aynı bağlantıda paralel parça gönderir. Diğer kütüphanelerin çoğu kendi worker/bağlantı modelini getirir. Aşağıdaki tablo “hangi araç tek dosyada gerçekten paralel?” sorusunun cevabı; hız potansiyeli sütunu kaynak koda, benchmark'a ve topluluk raporlarına dayanır. Bu testte canlı ölçülen tek satır <strong>Telethon</strong>'dur.</p>
+
+        <div class="table-wrap breakable" tabindex="0" role="region" aria-label="Kütüphaneler karşılaştırma tablosu">
+          <table class="wide libs">
+            <caption><strong>Tablo 10.</strong> Telegram upload kütüphaneleri ve araçları. “Hız potansiyeli” tek hesap/tek dosya içindir; bu raporda yalnızca Telethon satırı canlı test edildi (256 MiB, 19,8 MB/s).</caption>
+            <thead>
+              <tr><th scope="col">Araç (dil)</th><th scope="col">Hız potansiyeli</th><th scope="col">Tek dosya varsayılanı</th><th scope="col">Öne çıkan</th><th scope="col">Bakım</th></tr>
+            </thead>
+            <tbody>
+              <tr class="highlight"><th scope="row"><strong>Telethon</strong> <span class="cell-note">Python · bu rapor</span></th><td>Varsayılan düşük; <strong>cryptg + 8–16 parça ile yüksek</strong> (bu test: 19,8 MB/s).</td><td><strong>Seri</strong> (tek parça), 1 TCP bağlantı; 128/256/512 KiB</td><td><code>send_file</code> parça boyutu seçmez; raw <code>SaveBigFile<wbr>Part</code> + Semaphore ile aynı bağlantıda paralel parça; <code>cryptg</code> şart.</td><td>Aktif (1.46.0, Kas 2026)</td></tr>
+              <tr><th scope="row">Pyrogram <span class="cell-note">Python</span></th><td>Orta–yüksek</td><td>4 worker / 1 media bağlantı (&gt;10 MB); dosyalar arası 1</td><td>Ayrı media bağlantısı; <code>tgcrypto</code> gerekir.</td><td>Arşiv (Ara 2024)</td></tr>
+              <tr><th scope="row">Kurigram <span class="cell-note">Python</span></th><td>Orta</td><td>4 worker, paylaşılan media bağlantı</td><td>Aynı DC'deki tüm dosyalar tek media bağlantıyı paylaşır; <code>tgcrypto</code>/<code>kuricrypt</code>.</td><td>Aktif (2.2.28, Ara 2026)</td></tr>
+              <tr><th scope="row">Pyrofork <span class="cell-note">Python</span></th><td>Orta–yüksek</td><td>4 worker × 3 media session ≈ 12 parça</td><td>Pyrogram çatalı; <code>tgcrypto</code> gerekir.</td><td>Arşiv (Tem 2026)</td></tr>
+              <tr><th scope="row">Hydrogram <span class="cell-note">Python</span></th><td>Tek dosyada düşük</td><td><strong>Seri</strong> (worker yok), dosya başına bağlantı</td><td>Çok dosyada <code>max_concurrent_<wbr>transmissions</code> ile paralel; tek dosyada düşük.</td><td>Aktif (0.2.x)</td></tr>
+              <tr><th scope="row">GramJS <span class="cell-note">Node/TS</span></th><td>Orta–yüksek</td><td><code>workers</code> (varsayılan 1), tek exported bağlantı</td><td><code>workers</code> ≤16 önerilir; arşivden teleproto'ya geçildi.</td><td>Arşiv (Tem 2026)</td></tr>
+              <tr class="highlight"><th scope="row">teleproto <span class="cell-note">Node/TS</span></th><td><strong>Yüksek</strong> (varsayılan çok bağlantılı)</td><td><strong>8 oturum</strong> (premium/DC≠2,4) veya 4; 4 MiB in-flight</td><td>TDLib benzeri çok bağlantı; oturum sayısı, <code>inFlight</code> ve parça boyutu ayarlanabilir.</td><td>Aktif (1.237.0, Ara 2026)</td></tr>
+              <tr><th scope="row">tdl <span class="cell-note">Go (gotd)</span></th><td>Yüksek</td><td><code>--threads 4</code>, <code>--limit 2</code>, <code>--pool 8</code></td><td>CLI; <code>-t 4 -l 4 --pool 16</code>; <code>--chat</code>, <code>--topic</code>, <code>--caption</code>; TDLib değil, gotd tabanlı.</td><td>Aktif (v0.20.4, Ara 2026)</td></tr>
+              <tr><th scope="row">gotd <code>Uploader()</code> <span class="cell-note">Go</span></th><td><strong>En yüksek</strong> (Go, 16 bağlantı)</td><td><strong>8 bağlantı × 1 parça</strong> (media-only adresler)</td><td>16 bağlantıya kadar; kaynak yorumunda 42–55 MiB/s (bağımsız doğrulanmadı).</td><td>Aktif (v0.180.0, Ara 2026)</td></tr>
+              <tr><th scope="row">TDLib <span class="cell-note">C++</span></th><td>Yüksek (referans)</td><td>4/8 oturum; toplam 4 MiB; 8 parça</td><td>Resmî referans davranış; genel <code>uploadFile</code> yok, gömülü uygulama/binding gerekir; oturum sayısı ayarlanamaz.</td><td>Resmî (Telegram)</td></tr>
+              <tr><th scope="row">Teldrive <span class="cell-note">Go (gotd)</span></th><td>Ölçek (çok hesap)</td><td>Bot başına 8 bağlantı; çok bot havuzu</td><td>PostgreSQL + bot kurulumu; <code>upload-threads</code> 1–32; arşiv/ölçek için; tek dosya hızı için dolambaçlı.</td><td>Aktif (v2.0.19, Ara 2026)</td></tr>
+              <tr><th scope="row">telegram-upload <span class="cell-note">Nekmo · Python</span></th><td>Orta–yüksek</td><td><strong>4 paralel chunk</strong> (tek bağlantı)</td><td>Telethon tabanlı; <code>cryptg</code> zorunlu; 2 GiB benchmark: 1→10 chunk 4,6→48,4 MiB/s (2023, 600 Mbit).</td><td>Düşük (0.7.1, 2023)</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">Tablodaki “hız potansiyeli” değerlendirmeleri kaynak koddaki tasarıma, yayınlanmış benchmark'lara ve topluluk raporlarına dayanır; bu raporun canlı testi yalnızca Telethon içindir. Nekmo'nun 48,4 MiB/s'si 600 Mbit hat, tek bağlantı ve 10 paralel parçayla 2023'te ölçülmüştür. gotd 2026 üretim ölçümü: tek bağlantıda 8,5 MiB/s, 16 bağlantıda 12–14 MiB/s.</p>
+
+        <div class="callout tip">
+          <p class="ct">Telethon hakkında üç ayrıntı</p>
+          <ul>
+            <li><code>upload_file</code> içindeki döngü seridir (<code>asyncio.gather</code> yok). Ama <code>client(request)</code> eşzamanlı çağrılara uygundur: aynı bağlantıda birden çok <code>SaveBigFilePartRequest</code> uçuşta tutulabilir. Nekmo/telegram-upload ve bu rapordaki betik bunu yapar.</li>
+            <li><code>send_file</code>'a <code>part_size_kb</code> vermek işe yaramaz. 512 KiB için ya <code>upload_file(..., part_size_kb=512)</code> + dönen <code>InputFileBig</code>'i <code>send_file</code>'a vermek ya da doğrudan raw <code>SaveBigFilePartRequest</code> kullanmak gerekir (betik ikincisini yapar).</li>
+            <li><code>cryptg</code> yoksa <code>libssl</code>/<code>pyaes</code> yoluna düşer; Pyrogram tarafında karşılığı <code>tgcrypto</code>/<code>kuricrypt</code>'tir. “Kütüphane değiştirmek” değil, kripto arka ucunu değiştirmek en ucuz büyük kazançtır.</li>
+          </ul>
+        </div>
+        <div class="callout">
+          <p class="ct">Neden kütüphane değiştirmek ilk hamle değil?</p>
+          <p>Bu sunucuda sorun kütüphanenin kendisi değil; <strong>cryptg eksikliği + seri döngü + tek bağlantıydı</strong>. Telethon'da raw paralel parça ile 19,8 MB/s'ye çıkıldı. Başka kütüphaneye geçmek kod değişikliği, yeni oturum/bağlantı modeli ve yeni risk demektir. Önce 1. bölümdeki iki adımı deneyin; tek bağlantı 8–10 MB/s'de plato yaparsa (başka bir ağda) <code>teleproto</code>, gotd veya tdl'ye bakın.</p>
+        </div>
+      </section>
+
+      <!-- ===================== 7. DC VE AĞ ===================== -->
+      <section class="section" id="bolum-7" aria-labelledby="baslik-7">
+        <header class="sec-head">
+          <span class="sec-num" aria-hidden="true">07</span>
+          <div>
+            <p class="kicker">Ağ</p>
+            <h2 id="baslik-7">DC ve ağ: neden DC4 zaten doğru adres?</h2>
+          </div>
+        </header>
+        <p class="lead">Telegram'da beş mantıksal veri merkezi (DC1–DC5) vardır ve her hesap bir “home DC”ye atanır. Türkiye (+90) numaraları <strong>DC4 (Amsterdam)</strong>'a atanır; test hesabı da DC4'teydi. Upload <strong>her zaman</strong> home DC'ye gider; DC seçilemez. Bu sunucu Sofya'da olduğu için DC4 zaten en yakın DC'dir (~33–36 ms).</p>
+
+        <h3>DC1–DC5: nerede?</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Telegram veri merkezleri tablosu">
+          <table class="wide">
+            <caption><strong>Tablo 11.</strong> Telegram'ın beş mantıksal DC'si; production IPv4 uçları (443). IP'ler istemci kaynak kodundaki gömülü listedendir; canlıda <code>help.getConfig</code> → <code>dc_options</code> belirleyicidir. Test DC'leri (DC1–DC3) ayrıdır. <span class="tag official">Resmî</span> + kaynak kodu</caption>
+            <thead>
+              <tr><th scope="col">DC</th><th scope="col">Konum</th><th scope="col">Production IPv4 (443)</th><th scope="col">Not</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">DC1</th><td>Miami, Florida, ABD</td><td><code>149.154.175.50</code></td><td>Miami'den 0–1 ms; bu sunucudan ~130–134 ms.</td></tr>
+              <tr><th scope="row">DC2</th><td>Amsterdam, Hollanda</td><td><code>149.154.167.51</code> · <code>95.161.76.100</code></td><td>DC4 ile aynı şehir; Sofya'dan ~32–33 ms.</td></tr>
+              <tr><th scope="row">DC3</th><td>Miami, Florida, ABD</td><td><code>149.154.175.100</code></td><td>2022 analizine göre yeni kullanıcı almıyor; resmî değil, 2026'da değişmiş olabilir.</td></tr>
+              <tr class="highlight"><th scope="row"><strong>DC4</strong></th><td><strong>Amsterdam, Hollanda</strong></td><td><code>149.154.167.91</code></td><td><strong>+90 Türkiye hesapları burada.</strong> Test hesabı DC4; bu sunucudan en yakın DC (~33–36 ms).</td></tr>
+              <tr><th scope="row">DC5</th><td>Singapur</td><td><code>149.154.171.5</code></td><td>Bu sunucudan ~172–180 ms; +86, +91, +65 vb. numaralar burada.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Sofya ve İstanbul'dan RTT ölçümleri</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="RTT ölçümleri tablosu">
+          <table class="wide">
+            <caption><strong>Tablo 12.</strong> ICMP ping, ms, 16 Aralık 2026. İstanbul iki düğümün (tr1/tr2) aralığı; Sofya bu sunucu. <span class="tag measure">Ölçüm</span> (ICMP; test sırasındaki TCP <code>rtt</code> 36,6 ms, <code>mtr</code> 36,3 ms idi).</caption>
+            <thead>
+              <tr><th scope="col">DC</th><th scope="col">Konum</th><th scope="col" class="num">Sofya (bu sunucu)</th><th scope="col" class="num">İstanbul</th><th scope="col" class="num">Amsterdam</th><th scope="col" class="num">Singapur</th><th scope="col" class="num">Miami</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">DC1</th><td>Miami</td><td class="num">130–134</td><td class="num">139–142</td><td class="num">115–116</td><td class="num">236</td><td class="num">0–1</td></tr>
+              <tr><th scope="row">DC2</th><td>Amsterdam</td><td class="num">32–33</td><td class="num">45–57</td><td class="num">2–3</td><td class="num">251–252</td><td class="num">115</td></tr>
+              <tr><th scope="row">DC3</th><td>Miami</td><td class="num">132–133</td><td class="num">139–210*</td><td class="num">305–404*</td><td class="num">246–247</td><td class="num">0–1</td></tr>
+              <tr class="highlight"><th scope="row"><strong>DC4</strong></th><td><strong>Amsterdam</strong></td><td class="num"><strong>29–33</strong></td><td class="num"><strong>45–57</strong></td><td class="num">2–3</td><td class="num">160</td><td class="num">121–122</td></tr>
+              <tr><th scope="row">DC5</th><td>Singapur</td><td class="num">172–180</td><td class="num">168–180</td><td class="num">158</td><td class="num">2</td><td class="num">234</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">* DC3'e Amsterdam ve İstanbul tr2 düğümlerinden giden yol anormal (rota/paket kaybı); Miami düğümü 0–1 ms veriyor, bu yüzden DC3'ün Miami'de olduğu net. Ölçüm: <code>ping -c 20</code> / <code>mtr</code>; ICMP engellenirse TCP 443 connect süresi kullanılabilir. Sofya'daki TCP 443: DC2 33, DC4 33, DC1 134, DC3 132, DC5 180 ms. Test sırasında DC4 TCP <code>rtt</code> 36,6 ms ölçüldü; tablodaki 29–33 ICMP değeridir.</p>
+
+        <h3>Home DC nasıl atanır, upload nereye gider?</h3>
+        <div class="cards">
+          <article class="card">
+            <span class="k">Atama kuralları</span>
+            <h4>Numara ve IP belirler</h4>
+            <p><strong><code>PHONE_MIGRATE_X</code>:</strong> numara kayıtlıysa hesap X DC'sindedir; DC esasen numaranın kayıt sırasındaki ülke koduna göre belirlenir. <strong><code>NETWORK_MIGRATE_X</code>:</strong> yeni/kayıtsız numarada sunucu IP'ye bakıp en yakın DC'yi seçer. <strong><code>USER_MIGRATE_X</code>:</strong> uzun süre alışılmadık konumdan bağlanan hesabı sunucu taşıyabilir.</p>
+          </article>
+          <article class="card accent">
+            <span class="k">Türkiye</span>
+            <h4>+90 → DC4 (Amsterdam)</h4>
+            <p>Telefon kodu tablosuna göre +90 DC4'e atanır (Coxxs, 2022; 2025-12-29 güncellemesi). İstanbul'dan en yakın DC'ler DC2 ve DC4 (~45–57 ms) olduğu için “numara ülkesi” ve “en yakın DC” kuralları da aynı yere çıkar. Test hesabı DC4; yani şanslı durumdasınız.</p>
+          </article>
+          <article class="card">
+            <span class="k">Upload hedefi</span>
+            <h4>Her zaman home DC; seçilemez</h4>
+            <p><code>saveFilePart</code>/<code>saveBigFilePart</code> hangi DC'ye giderse dosya orada saklanır; dosyanın <code>dc_id</code>'si budur. API'de “şu DC'ye yükle” parametresi yoktur; resmî istemciler upload'ı ana DC'ye yapar. Başka DC'den indirme <code>FILE_MIGRATE_X</code> döndürür. “Daha hızlı DC seçme” diye bir şey yoktur.</p>
+          </article>
+          <article class="card">
+            <span class="k">“Media DC”</span>
+            <h4>İndirme tarafı ağırlıklı</h4>
+            <p><code>media_only</code> uçlar ağırlıklı indirmede devreye girer. Resmî istemci kodunda upload ana DC'ye (media-only olmayan uçlara) gider; TDLib upload oturumlarını <code>allow_media_only=false</code> ile açar. Bizim için pratik sonuç değişmez: home DC + paralel parçalar.</p>
+          </article>
+        </div>
+
+        <div class="callout">
+          <p class="ct">Yanlış DC'de olsaydınız?</p>
+          <p>Türkiye'den DC5 (Singapur) ~168–180 ms, DC1/DC3 (Miami) ~139–145 ms olurdu; DC4'e (~45–57 ms) göre 3–4 kat daha yavaş. Numara değiştirmek DC'yi değiştirmez. Yeni bir +90 hesap DC4'e atanır; mevcut hesabınız DC4'te kaldıkça durum aynıdır. Sunucunun <code>USER_MIGRATE_X</code> kararıyla taşınma olabilir; bu istemcinin seçimi değildir.</p>
+        </div>
+
+        <h3>Daha yüksek hız için: VPS relay ve IPv6</h3>
+        <p>Ölçümler, DC'ye yakın bir VPS'in işe yaradığını gösteriyor: Amsterdam'dan DC2/DC4'e <strong>2–3 ms</strong>, Singapur'dan DC5'e 2 ms, Miami'den DC1/DC3'e 0–1 ms; Sofya'dan ~33–36 ms, İstanbul'dan ~45–57 ms. Bu sunucuda plato ~20 MB/s'de; daha yükseği için üç mimari var:</p>
+        <div class="cards">
+          <article class="card">
+            <span class="k">1 · En kontrollü</span>
+            <h4>Uploader VPS (Amsterdam)</h4>
+            <p>Dosya istemciden VPS'e HTTPS/SFTP/rsync ile gider; VPS'te TDLib/Telethon/gotd tabanlı yükleyici home DC'ye 8+ paralel oturumla, 512 KiB parçayla, retry/backoff ile yükler. DC'ye 2–3 ms RTT olduğu için tek akış bile yüksek BDP'de hızlıdır; müşteri tarafındaki yavaş TCP/DPI devre dışı kalır.</p>
+          </article>
+          <article class="card">
+            <span class="k">2 · Tünel / relay</span>
+            <h4>WireGuard / SSH / TLS veya MTProxy</h4>
+            <p>İstemcinin tüm MTProto trafiği VPS üzerinden DC'ye gider. İstemci→VPS arası yine Türkiye çıkışını kullanır; fayda, VPS→DC yolunun kısa ve temiz olması, DPI'ın tünelli trafiği görmemesidir. MTProxy (Fake-TLS) birden çok istemciyi toplar; proxy'nin kendisi darboğaz olmamalı.</p>
+          </article>
+          <article class="card">
+            <span class="k">Bu sunucu için</span>
+            <h4>Önce ölçün, sonra taşıyın</h4>
+            <p>Sofya zaten DC4'e 33–36 ms; Amsterdam'a taşımak yalnızca <strong>VPS→DC4 yolu veya uplink</strong> darboğazsa anlamlı. Testte plato yol/DC kaynaklı olabilir; Amsterdam'da aynı testi tekrarlamadan “orada 50 MB/s alırım” demeyin. VPS seçerken DC'ye 2–3 ms, yüksek uplink, trafik kotası ve flood riskine bakın.</p>
+          </article>
+          <article class="card">
+            <span class="k">IPv6</span>
+            <h4>Birkaç ms daha iyi olabilir</h4>
+            <p>Bu sunucudan beş DC'nin IPv6 ucu da 443'te bağlanabildi; DC4'te v4 33–35 ms, v6 30–31 ms (bazı yollarda 2–15 ms fark). Canlı yükleme testi IPv6 ile yapılmadı; <code>TelegramClient(..., use_ipv6=True)</code> ile ölçülebilir. IPv6 yoksa veya DPI farklıysa v4'te kalın.</p>
+          </article>
+        </div>
+        <div class="callout warn">
+          <p class="ct">İki tuzak</p>
+          <ul>
+            <li><strong>Cloudflare 75–86 MB/s</strong> ölçümü SOF colo'suna gitti; DC4 yolu için temsili değil. “Hattım 80 MB/s, neden 20 alıyorum?” sorusunun cevabı burada: ölçülen şey farklı bir hedefti.</li>
+            <li><strong>Proxy'yi ilk çare yapmayın.</strong> Doğrudan bağlantı en düşük ek yüktür. ISP DPI/throttle şüphesi varsa doğrudan ve tünelli ölçüp karşılaştırın; proxy tek başına DC'ye giden yolu kısaltmaz.</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- ===================== 8. ALTERNATİFLER ===================== -->
+      <section class="section" id="bolum-8" aria-labelledby="baslik-8">
+        <header class="sec-head">
+          <span class="sec-num" aria-hidden="true">08</span>
+          <div>
+            <p class="kicker">Seçenekler</p>
+            <h2 id="baslik-8">Alternatifler: hangisi gerçekten hızlandırır?</h2>
+          </div>
+        </header>
+        <p class="lead">“Upload hızını bedavaya ikiye katlayan hile” diye dolaşan yöntemlerin çoğu ya yükleme yapmaz, ya sınırı aşmak içindir, ya da başka bir darboğazı öne alır. Aşağıdaki tablo, hangi yöntemin ne işe yaradığını ve riskini özetliyor. <strong>Bu bölümdeki satırların hiçbiri bu raporda canlı test edilmedi</strong> (paralel parça ve çok bağlantı hariç); değerlendirmeler resmî doküman, kaynak kod ve topluluk raporlarına dayanır.</p>
+
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Alternatif yöntemler tablosu">
+          <table class="wide">
+            <caption><strong>Tablo 13.</strong> Alternatif yöntemlerin gerçeklik testi. “Hız kazancı” bu testin ölçümü değil, kaynak değerlendirmesidir; yalnızca ilk iki satır bu raporda ölçüldü. <span class="tag community">Topluluk</span> + <span class="tag official">Resmî</span></caption>
+            <thead>
+              <tr><th scope="col">Yöntem</th><th scope="col">Hız kazancı</th><th scope="col">Ne yapar?</th><th scope="col">Hüküm / risk</th></tr>
+            </thead>
+            <tbody>
+              <tr class="highlight"><th scope="row">Paralel parça <span class="cell-note">(tek bağlantı)</span></th><td><span class="good-text">Çok yüksek</span> — bu test: 2,4→19,8; Nekmo: 4,6→48,4 MiB/s.</td><td>Aynı dosyanın parçalarını eşzamanlı gönderir.</td><td><strong>En güvenilir, en düşük riskli kaldıraç.</strong> Resmî doküman da öneriyor; 8–16 parça (4–8 MiB) yeterli.</td></tr>
+              <tr><th scope="row">Çoklu TCP bağlantısı</th><td>Bu ortamda <span class="bad-text">yok</span> (15,6–18,9 vs 19,8); başka ortamda <span class="good-text">yüksek</span> (gotd: 8,5→12–14 MiB/s).</td><td>Aynı dosyayı 2–4 bağlantıya böler.</td><td>Aynı hesapta ek kazanç olabilir ama tavan hesap/sunucu; aynı oturumu kopyalamak <code>AUTH_KEY_<wbr>DUPLICATED</code> riski. Bu kurulumda gereksiz.</td></tr>
+              <tr><th scope="row"><code>uploadMedia</code> + çok sohbete gönderim</th><td>Hız değil; <span class="warn-text">toplam süre</span> kazancı.</td><td>Dosyayı bir kez yükler, dönen referansı birden çok sohbete verir.</td><td>Aynı dosya N sohbete gidecekse kullanın; tek sohbet için fark yok. Parçalar dakikalar–saatler yaşar; <code>sendMedia</code>'yı geciktirmeyin.</td></tr>
+              <tr><th scope="row">Harici URL <span class="cell-note">(<code>inputMedia<wbr>Document<wbr>External</code>)</span></th><td><span class="warn-text">Koşullu</span> — dosya hızlı bir CDN'deyse yüksek.</td><td>Telegram dosyayı URL'den kendisi indirir; istemci uplink'i kullanılmaz.</td><td>Bot hesaplarında daha iyi desteklenir; kullanıcı hesabında kırılgan. Kendi VPS'inizdeki dosya yine VPS uplink'inden HTTP ile çıkar. 2–4 GB için güvenilir değil, boyut sınırı belgelenmemiş; <code>EXTERNAL_URL_INVALID</code> riski. Küçük testle doğrulayın; URL yükleme bitene kadar ayakta kalmalı; gizlilik/ToS riski.</td></tr>
+              <tr><th scope="row"><code>getDocument<wbr>ByHash</code></th><td>Yalnızca dosya <span class="warn-text">zaten Telegram'daysa</span>.</td><td>SHA-256 + boyut + mime ile sunucuda arar; varsa yüklemeyi atlar.</td><td>Dedupe optimizasyonu; genel çözüm değil. Her dosya türünde çalıştığı doğrulanmadı; erişim hakkı/<code>file_reference</code> gerekir; büyük dosyada SHA-256 maliyeti eklenir.</td></tr>
+              <tr><th scope="row">Forwarding</th><td>“Anlık” ama sınırlı.</td><td>Mesajı taşır; yükleme yapmaz.</td><td><code>noforwards</code> korumalı içerikte çalışmaz. Toplulukta aktarımda hız düşüşü raporları var. İlk yükleme için çözüm değil; zaten Telegram'da olan içeriği taşımak için en hızlı yol.</td></tr>
+              <tr><th scope="row">Local Bot API <span class="cell-note">(<code>telegram-<wbr>bot-api --local</code>)</span></th><td><span class="warn-text">Sınır avantajı</span>; hız sihri değil.</td><td>Bot hesabıyla yerel sunucu üzerinden yükleme; 2000 MB'a kadar.</td><td>Bulut Bot API 50 MB, local 2000 MB. Bot tabanlı arşiv/dağıtım için iyi; kullanıcı hesabı senaryosu değil. Yükleme yine sizin uplink'inizden çıkar; bot limitleri geçerli.</td></tr>
+              <tr><th scope="row">Dosyayı bölmek</th><td><span class="bad-text">Yok</span>.</td><td>2/4 GB sınırını aşmak için ayrı dosyalar/mesajlar.</td><td>Yalnızca sınır aşımı için; tek dosya kolaylığı kaybolur, ek yükleme/oturum maliyeti gelir. Albüm en fazla 10 öğe; hız garantisi değil.</td></tr>
+              <tr><th scope="row">Çoklu hesap/bot havuzu <span class="cell-note">(Teldrive tarzı)</span></th><td><span class="warn-text">Ölçek</span>; tek dosya için dolambaçlı.</td><td>Her hesap kendi 2/4 GB sınırı ve kotasıyla havuza katkı verir.</td><td>ToS'ta açık “çoklu hesap yasak” maddesi yok; yasak spam/abuse. Bot başına ayrı bütçe; hesap havuzu operasyon yükü; ban/veri kaybı riski. Teldrive README: “hesaplar ve dosyalar kullanılamaz hale gelebilir”. Muhafazakâr: 3–6 bot, 50–100 GB/gün, yedek; garanti yok.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">Tek dosya hızı için doğru sıralama: <strong>önce paralel parça (düşük risk, yüksek kazanç) → gerekirse çok bağlantılı istemci / Amsterdam VPS → en son çoklu hesap/Teldrive (yüksek risk, operasyon yükü)</strong>. “Hesap ısıtma”nın resmî protokolde karşılığı yoktur; <code>PEER_FLOOD</code>'dan muafiyet sağlamaz. Tutarlı kullanım, spam raporu almamak ve numara itibarı daha anlamlıdır.</p>
+
+        <div class="callout tip">
+          <p class="ct">Harici URL hakkında daha fazla</p>
+          <p><code>inputMedia<wbr>Document<wbr>External</code> / <code>inputMedia<wbr>Photo<wbr>External</code>, “Telegram sunucuları tarafından indirilecek” medyayı URL ile tanımlar; istemci tarafında upload trafiği yoktur. Bot API'de URL ile gönderme limiti nettir: foto 5 MB, diğer 20 MB; yani “URL ile gönder, hiç upload etme” ancak küçük dosyalarda garantili çalışır. Büyük dosyada tek gerçek “sıfır upload” yolu, dosyayı DC'ye yakın bir VPS'e yükleyip oradan MTProto ile göndermektir veya yerel Bot API sunucusudur (2000 MB). Kullanıcı hesabında harici URL'nin güvenilirliği ve boyut sınırı belgelenmemiştir; WTelegramClient topluluğu bunların kullanıcı hesabında kütüphane tarafından indirilip yüklendiğini, bot hesaplarında yerel çalıştığını belirtir. Kritik iş için ana yol yapmayın.</p>
+        </div>
+      </section>
+
+      <!-- ===================== 9. SSS ===================== -->
+      <section class="section" id="bolum-9" aria-labelledby="baslik-9">
+        <header class="sec-head">
+          <span class="sec-num" aria-hidden="true">09</span>
+          <div>
+            <p class="kicker">SSS</p>
+            <h2 id="baslik-9">Sık sorulan sorular</h2>
+          </div>
+        </header>
+        <p class="lead">Bu raporda en çok sorulan on bir soru ve kısa cevapları. Her cevabın sonundaki etiket, o cevabın ölçüme mi yoksa resmî dokümana/topluluk raporuna mı dayandığını gösterir.</p>
+
+        <div class="faq">
+          <article class="qa">
+            <h3><span class="q" aria-hidden="true">1</span>Premium alırsam upload 10× hızlanır mı? <span class="tag official qa-tag">Resmî</span></h3>
+            <p><strong>Kısa cevap:</strong> “Her zaman 10×” değil. Resmî config'te <code>upload_premium_speedup_upload = 10</code> yazar; bu, non-premium hesap throttle edildiğinde (<code>FLOOD_PREMIUM_WAIT</code>) Premium'un limiti kaldırması ve 10×'e kadar avantaj sağlaması olarak okunmalı. Premium SSS'de öne çıkan hız maddesi indirmedir; upload tarafında asıl kazanç <strong>4.194.304.000 B'ye kadar dosya (8000 parça)</strong> ve throttle'ın kalkmasıdır.</p>
+            <p>Bu test non-premium bir hesapla yapıldı ve 19,8 MB/s görüldü; plato bir hesap throttle'ına benzemiyordu (<code>FLOOD_PREMIUM_WAIT</code> yok). Premium'un bu plato üzerindeki etkisi <strong>ölçülmedi</strong>. Plato ağ/DC kaynaklıysa Premium çözmez; farklı VPS/rota gerekir.</p>
+          </article>
+
+          <article class="qa">
+            <h3><span class="q" aria-hidden="true">2</span>2 GiB dosya neden “2 GB” sınırına sığmıyor? <span class="tag official qa-tag">Resmî</span></h3>
+            <p>Çünkü sınır 2 GB ondalık değil, <strong>2000 MiB = 4000 × 512 KiB = 2.097.152.000 B</strong>. 2 GiB = 2.147.483.648 B = <strong>4096 parça</strong>; 96 parça sınırı aşar. Buna karşılık 2 GB ondalık (2.000.000.000 B) 3815 parça eder ve sığar. 700 MB, 1,9 GB sorunsuz; 2,1 GB bile 4006 parça olduğu için sığmaz. 2 GiB üstü tek dosya için Premium (8000 parça = 4.194.304.000 B) veya dosyayı bölmek gerekir.</p>
+          </article>
+
+          <article class="qa">
+            <h3><span class="q" aria-hidden="true">3</span>Çok bağlantı neden işe yaramadı? Başka yerde işe yarar mı? <span class="tag measure qa-tag">Ölçüm</span></h3>
+            <p>Bu testte 16 parçayı 2 veya 4 bağlantıya bölmek hızı artırmadı: 2×8 = 18,9; 4×4 = 17,9; tek bağlantı × 16 = 19,8; 2×4 = 15,6 MB/s. Yani darboğaz bağlantı başına değil, <strong>paylaşılan</strong> bir yerde (VPS→DC4 yolu veya DC4 tarafı). Başka bir ortamda tek bağlantı 8–10 MB/s'de plato yapıyorsa çok bağlantılı istemci kazanç sağlayabilir: gotd 2026 üretim ölçümü 8,5 → 12–14 MiB/s (16 bağlantı); teleproto, gotd <code>Uploader()</code>, tdl <code>--pool 16</code> bu yolu kullanır.</p>
+            <p>Aynı oturumu kopyalayıp 2–4 istemci açmak <code>AUTH_KEY_<wbr>DUPLICATED</code> riski taşır; bu testte görülmedi ama önerilmez. Tercih edilen yol, TDLib benzeri ayrı upload oturumları açan bir istemcidir.</p>
+          </article>
+
+          <article class="qa">
+            <h3><span class="q" aria-hidden="true">4</span>700 MB'lık bölüm ne kadar sürer? <span class="tag estimate qa-tag">Tahmin</span> <span class="tag measure qa-tag">Ölçüm</span></h3>
+            <p>Ölçülen 19,8 MB/s (gerçek gönderim 18,7 MB/s) ile <strong>700 MB ≈ 35–40 saniye</strong>. Eski hal 2,4 MB/s ile ≈ 292 saniye, yani <strong>~4 dk 52 sn (~5 dk)</strong>. Bu bir doğrusal tahmindir: 256 MiB ölçümünden çıkarıldı, 700 MB ayrıca ölçülmedi. Başlangıç/bitiş gecikmeleri ve ağ koşulları nedeniyle ± birkaç saniye oynayabilir; 8,2× hızlanma oranı ölçümdür.</p>
+          </article>
+
+          <article class="qa">
+            <h3><span class="q" aria-hidden="true">5</span>FloodWait görürsem ne yapmalıyım? <span class="tag measure qa-tag">Ölçüm</span> <span class="tag official qa-tag">Resmî</span></h3>
+            <p><strong>Kısa <code>FloodWait</code> (ör. 2 sn):</strong> normaldir; aynı parçayı süre sonra tekrar gönderin, betik otomatik uyur. Bu testte c=16'da ara sıra, c=48'de 9 kez görüldü; 2 sn'lik beklemeler paralel işlerken kısmen örtüştü, yine de c=48'de süre 14,63 sn'ye çıktı. Sıklaşırsa <code>--concurrency</code>'yi düşürün.</p>
+            <p><strong><code>FLOOD_PREMIUM_WAIT</code>:</strong> farklıdır; hesap bazlı throttle'dır ve resmî olarak “onlarca GB” yükleme sonrası görülür. Aynı parçayı X saniye sonra tekrar gönderin; paralelliği <strong>artırmayın</strong>, azaltın; uzun vadede hacmi düşürün veya Premium'u değerlendirin. Bu testte hiç görülmedi.</p>
+          </article>
+
+          <article class="qa">
+            <h3><span class="q" aria-hidden="true">6</span>cryptg güvenli mi, kurmaya değer mi? <span class="tag measure qa-tag">Ölçüm</span></h3>
+            <p>cryptg, Telethon'un AES-IGE şifrelemesi için kullandığı C uzantısıdır ve <code>pip install cryptg</code> ile resmî PyPI'dan kurulur. Bu makinede şifreleme 5,9 → ~320–540 MB/s'ye çıktı; seri halde bile 2,4 → 4,5 MB/s; paralel parçayla asıl kazanç geliyor. Testte 0.5.2 wheel'i kullanıldı, PyPI'da güncel sürüm 0.6.1.</p>
+            <p>Bilinmeyen kaynaklardan değil, PyPI'dan kurun; sürümü kontrol edin. Alternatif <code>pyaes</code> 0,22 MB/s ile pratikte kullanılamaz. Kalıcı çözüm venv'e kurmaktır; testte ayrı bir klasörden <code>PYTHONPATH</code> ile denendi.</p>
+          </article>
+
+          <article class="qa">
+            <h3><span class="q" aria-hidden="true">7</span>DC'yi değiştirebilir miyim? Daha hızlı DC'ye geçsem? <span class="tag official qa-tag">Resmî</span></h3>
+            <p><strong>Hayır.</strong> Upload her zaman home DC'ye gider, dosya orada saklanır; API'de “şu DC'ye yükle” parametresi yoktur. Home DC'yi numaranın ülkesi (<code>PHONE_MIGRATE_X</code>), kayıtsız numarada IP (<code>NETWORK_MIGRATE_X</code>) belirler; sunucu <code>USER_MIGRATE_X</code> ile taşıyabilir. Numara değiştirmek DC'yi değiştirmez.</p>
+            <p>+90 → DC4 (Amsterdam); test hesabı DC4; bu sunucudan en yakın DC de DC4 (~33–36 ms). DC5 hesabı buradan ~180 ms, DC1/DC3 ~130 ms olurdu. Yani “daha hızlı DC” arayışı bu hesap için anlamsız; DC4 zaten en iyisi. Farklı bir DC'deyseniz (ör. DC5 hesabı) yeni bir +90 hesap DC4'e atanır.</p>
+          </article>
+
+          <article class="qa">
+            <h3><span class="q" aria-hidden="true">8</span>Çoklu hesap/bot havuzu (Teldrive tarzı) kullanmalı mıyım? <span class="tag community qa-tag">Topluluk</span></h3>
+            <p>Tek dosya hızı için <strong>gereksiz</strong>: bu testte tek hesap + tek bağlantı 19,8 MB/s'ye ulaştı. Çoklu hesap farklı DC'lere dağılabilir ve her hesap kendi 2/4 GB sınırına ve rate limitine tabidir; toplam ölçek artar ama tek dosya hızı için dolambaçlıdır, operasyon yükü ve ban/veri kaybı riski yüksektir. ToS'ta açık “çoklu hesap yasak” maddesi yok; yasak spam/abuse davranışına yöneliktir.</p>
+            <p>Teldrive README'si “hesaplar ve dosyalar kullanılamaz hale gelebilir; bağımsız yedek tutun” uyarısı verir. Topluluk deneyimi: bot başına ayrı bütçe; günde 50–100 GB üstünde/ani sıçramalarda bot banı raporları. Muhafazakâr aralık 3–6 bot, 50–100 GB/gün, yedek; kesin garanti yok. Yüksek hacimli arşiv/dağıtım için mimari bir seçenek, tek dosya hızı için değil.</p>
+          </article>
+
+          <article class="qa">
+            <h3><span class="q" aria-hidden="true">9</span>Harici URL ile göndersem upload sorunum biter mi? <span class="tag community qa-tag">Topluluk</span> <span class="tag official qa-tag">Resmî</span></h3>
+            <p><strong>Kısmen ve koşullu.</strong> <code>inputMedia<wbr>Document<wbr>External</code> Telegram'ın dosyayı URL'den indirmesini sağlar; istemci uplink'i kullanılmaz. Ama: bot hesaplarında daha iyi desteklenir, kullanıcı hesabında kırılgan; dosya kendi VPS'inizdeyse yine VPS uplink'inden HTTP ile çıkar; dosya zaten hızlı bir CDN'deyse anlamlıdır; 2–4 GB için güvenilir değil ve boyut sınırı belgelenmemiş; <code>EXTERNAL_URL_INVALID</code> riski var; URL yükleme tamamlanana kadar ayakta kalmalı. Küçük dosyayla test edin; kritik işin ana yolu yapmayın.</p>
+          </article>
+
+          <article class="qa">
+            <h3><span class="q" aria-hidden="true">10</span><code>--concurrency</code> kaç olmalı? <span class="tag measure qa-tag">Ölçüm</span></h3>
+            <p>Bu sunucu için <strong>8–12</strong> önerilir; 16 da olur (19,8 MB/s), 32 de aynı hızı verdi ama daha fazla uçuşta demek. 24 gereksiz; 48'de flood 9 kez görüldü ve hız 17,5 MB/s'ye düştü. 8 parça = 4 MiB uçuşta (TDLib bütçesi), 16 parça = 8 MiB (Android/tDesktop bütçesi). 8–12 daha az flood riski; 16'da ara sıra 2 sn'lik FloodWait görüldü. 2–4 ile başlayıp sorunsuzsa artırın.</p>
+          </article>
+
+          <article class="qa">
+            <h3><span class="q" aria-hidden="true">11</span>Aynı sonuçları ben de alır mıyım? 20 MB/s üstüne çıkar mıyım? <span class="tag estimate qa-tag">Tahmin</span></h3>
+            <p>Bağlı: ağ/rota, VPS konumu, DC, hesap geçmişi, saat ve sunucu yükü. Bu test tek VPS, tek hesap, 256 MiB ve tek koşuydu; 19–20 MB/s platosu bu ortama özgüdür. Başka ağlarda 10–50 MB/s aralığı görülebilir (Nekmo 2023: 48,4 MiB/s; gotd 2026: 12–14 MiB/s). Daha yükseği için Amsterdam VPS (DC4'e 2–3 ms), iyi uplink ve çok bağlantılı istemci; kendi ortamınızda ölçün. “20 MB/s evrensel tavan” değildir.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- ===================== 10. SÖZLÜK ===================== -->
+      <section class="section" id="bolum-10" aria-labelledby="baslik-10">
+        <header class="sec-head">
+          <span class="sec-num" aria-hidden="true">10</span>
+          <div>
+            <p class="kicker">Terimler</p>
+            <h2 id="baslik-10">Sözlük: kısa ve anlaşılır</h2>
+          </div>
+        </header>
+        <p class="lead">Raporda geçen teknik terimlerin tek cümlelik karşılıkları. Bir terimi ilk kez gördüğünüzde buraya dönebilirsiniz.</p>
+        <dl class="glossary">
+          <div class="term"><dt>DC <span class="en">Data Center</span></dt><dd>Telegram'ın veri merkezi. Beş mantıksal DC vardır (DC1–DC5); her hesap bir “home DC”ye atanır ve dosyaları orada saklanır. +90 hesapları DC4 (Amsterdam).</dd></div>
+          <div class="term"><dt>RTT <span class="en">Round-Trip Time</span></dt><dd>Bir paketin karşıya gidip yanıtının dönme süresi; milisaniye (ms). DC4'e bu sunucudan ~33–36 ms. Düşük RTT = daha hızlı tur.</dd></div>
+          <div class="term"><dt>in-flight <span class="en">uçuşta</span></dt><dd>Gönderilmiş ama yanıtı henüz gelmemiş veri/parça. “Uçuşta 8 MiB” = 16 × 512 KiB. Hız kabaca uçuştaki bayt / RTT ile sınırlıdır.</dd></div>
+          <div class="term"><dt>Parça <span class="en">chunk / part</span></dt><dd>Dosyanın 512 KiB'lık dilimleri. Her parça bağımsız bir istektir (<code>saveBigFilePart</code>); sıra numarası <code>file_part</code> ile belirtilir. 512 KiB en büyük ve önerilen parça boyutudur.</dd></div>
+          <div class="term"><dt>MTProto</dt><dd>Telegram'ın kendi istemci–sunucu protokolü. Bağlantılar şifrelidir; dosya parçaları bu protokol üzerinden gönderilir.</dd></div>
+          <div class="term"><dt>AES-IGE</dt><dd>MTProto'nun mesaj şifreleme kipi. Telethon giden her mesajı bununla şifreler; cryptg yoksa bu iş bu makinede yavaş kalır.</dd></div>
+          <div class="term"><dt>cryptg</dt><dd>Telethon'un AES-IGE için kullandığı C hızlandırıcı. Kurulunca şifreleme ~320–540 MB/s'ye çıkar; yoksa <code>libssl</code> (5,9 MB/s) veya <code>pyaes</code> (0,22 MB/s) kullanılır.</dd></div>
+          <div class="term"><dt>libssl / pyaes</dt><dd>cryptg yokken düşülen iki yol: OpenSSL tabanlı <code>libssl</code> (bu makinede 5,9 MB/s) ve saf Python <code>pyaes</code> (0,22 MB/s).</dd></div>
+          <div class="term"><dt>FLOOD_PREMIUM_WAIT</dt><dd>Non-premium hesap “onlarca GB” yükledikten sonra gelebilen, “X saniye sonra tekrar dene” hatası (kod 420). Premium'da kalkar; normal kullanımda beklenmez. Bu testte görülmedi.</dd></div>
+          <div class="term"><dt>FloodWait</dt><dd>Genel hız sınırı hatası: “X saniye bekle.” Kısa (2 sn) olanlar normaldir; aynı parça bekleyip tekrar gönderilir. Uzun/sık flood'da paralelliği azaltın.</dd></div>
+          <div class="term"><dt>BDP <span class="en">Bandwidth-Delay Product</span></dt><dd>Hat hızı × RTT: bir hattı doldurmak için uçuşta olması gereken bayt miktarı. Yüksek RTT'de daha çok uçuşta veri gerekir; bu yüzden paralel parça işe yarar.</dd></div>
+          <div class="term"><dt>Plato <span class="en">plateau</span></dt><dd>Hızın daha fazla parça/bağlantıyla artmadığı doygunluk seviyesi. Bu testte ~19–20 MB/s. Plato bir darboğazın işaretidir; hangi katmanda olduğunu tanılama gösterir.</dd></div>
+          <div class="term"><dt>TDLib</dt><dd>Telegram'ın resmî C++ kütüphanesi; resmî istemcilerin arka planında çalışır. Upload'ta 4 MiB in-flight, 8 parça ve DC2/DC4'te non-premium 4 oturum kullanır.</dd></div>
+          <div class="term"><dt>gotd</dt><dd>Go dili için Telegram MTProto kütüphanesi. <code>tdl</code> ve Teldrive bunu kullanır; <code>Client.Uploader()</code> çok bağlantılı (8–16) yükleme sunar.</dd></div>
+          <div class="term"><dt>Premium</dt><dd>Telegram aboneliği. Bu rapor bağlamında: 4.194.304.000 B'ye kadar dosya (8000 parça), upload throttle'ının kalkması, indirmede hız. DC'yi değiştirmez, ToS muafiyeti getirmez.</dd></div>
+          <div class="term"><dt>MB/s ve Mbps</dt><dd>MB/s = saniyede megabayt (dosya hızı); Mbps = saniyede megabit (hat hızı). 1 MB/s ≈ 8 Mbps. 19,8 MB/s ≈ 158 Mbps.</dd></div>
+          <div class="term"><dt>AUTH_KEY_<wbr>DUPLICATED</dt><dd>Aynı oturum anahtarıyla çok fazla ana oturum açınca tüm oturumları düşüren hata; yeniden giriş gerekir. Upload oturumları bu kuralın dışındadır; ana oturumu kopyalamak risklidir.</dd></div>
+        </dl>
+      </section>
+
+      <!-- ===================== 11. KAYNAKLAR ===================== -->
+      <section class="section" id="bolum-11" aria-labelledby="baslik-11">
+        <header class="sec-head">
+          <span class="sec-num" aria-hidden="true">11</span>
+          <div>
+            <p class="kicker">Kaynakça</p>
+            <h2 id="baslik-11">Kaynaklar</h2>
+          </div>
+        </header>
+        <p class="lead">Bu raporun dayandığı resmî dokümanlar, kaynak kodlar, benchmark'lar ve bu çalışmanın ek dosyaları. Bağlantılar 16 Aralık 2026'da kontrol edildi; dış bağlantılar yeni sekmede açılır. Bağlantıların içeriği raporun dışındadır.</p>
+
+        <p class="src-group">Resmî Telegram dokümanları</p>
+        <ul class="sources">
+          <li><span class="src-title">Upload protokolü:</span> parça kuralları, X/Y kuyruk önerisi, <code>FLOOD_PREMIUM_WAIT</code> <a class="src-link" href="https://core.telegram.org/api/files" target="_blank" rel="noopener noreferrer">https://core.telegram.org/api/files</a></li>
+          <li><span class="src-title">Config varsayılanları:</span> <code>upload_max_fileparts_*</code> 4000/8000, <code>upload_premium_speedup_upload</code> 10 <a class="src-link" href="https://core.telegram.org/api/config" target="_blank" rel="noopener noreferrer">https://core.telegram.org/api/config</a></li>
+          <li><span class="src-title">Hatalar:</span> 420 <code>FLOOD_PREMIUM_WAIT_X</code>, 406 <code>AUTH_KEY_<wbr>DUPLICATED</code> <a class="src-link" href="https://core.telegram.org/api/errors" target="_blank" rel="noopener noreferrer">https://core.telegram.org/api/errors</a></li>
+          <li><span class="src-title">Premium:</span> <a class="src-link" href="https://core.telegram.org/api/premium" target="_blank" rel="noopener noreferrer">https://core.telegram.org/api/premium</a> · <span class="src-title">Premium SSS:</span> <a class="src-link" href="https://telegram.org/faq_premium" target="_blank" rel="noopener noreferrer">https://telegram.org/faq_premium</a></li>
+          <li><span class="src-title">DC'ler ve paralel oturumlar:</span> <a class="src-link" href="https://core.telegram.org/api/datacenter" target="_blank" rel="noopener noreferrer">https://core.telegram.org/api/datacenter</a></li>
+          <li><span class="src-title">Bot API:</span> <a class="src-link" href="https://core.telegram.org/bots/api" target="_blank" rel="noopener noreferrer">https://core.telegram.org/bots/api</a> · <span class="src-title">Local Bot API sunucusu:</span> <a class="src-link" href="https://github.com/tdlib/telegram-bot-api" target="_blank" rel="noopener noreferrer">https://github.com/tdlib/telegram-bot-api</a></li>
+        </ul>
+
+        <p class="src-group">Kaynak kodu, benchmark ve araçlar</p>
+        <ul class="sources">
+          <li><span class="src-title">TDLib:</span> <code>FileUploadManager.cpp</code> (4 MiB), <code>NetQueryDispatcher.cpp</code> (4/8 oturum), <code>PartsManager.h</code> (4000/8000, 512 KiB) <a class="src-link" href="https://github.com/tdlib/td" target="_blank" rel="noopener noreferrer">https://github.com/tdlib/td</a></li>
+          <li><span class="src-title">tDesktop:</span> <code>storage/file_upload.cpp</code> (8 oturum × 1 MiB), <code>mtproto/facade.h</code> (<code>uploadDcId</code>) <a class="src-link" href="https://github.com/telegramdesktop/tdesktop" target="_blank" rel="noopener noreferrer">https://github.com/telegramdesktop/tdesktop</a></li>
+          <li><span class="src-title">Android:</span> <code>FileUploadOperation.java</code> (16 parça, 8 MiB), <code>FileLoader.java</code> (2.097/4.194 GB) <a class="src-link" href="https://github.com/DrKLO/Telegram" target="_blank" rel="noopener noreferrer">https://github.com/DrKLO/Telegram</a></li>
+          <li><span class="src-title">iOS:</span> <code>MultipartUpload.swift</code> (3 parça), <code>MultiplexedRequestManager.swift</code> <a class="src-link" href="https://github.com/TelegramMessenger/Telegram-iOS" target="_blank" rel="noopener noreferrer">https://github.com/TelegramMessenger/Telegram-iOS</a></li>
+          <li><span class="src-title">Telethon:</span> <code>telethon/client/uploads.py</code>, <code>network/mtprotostate.py</code> (AES-IGE) <a class="src-link" href="https://codeberg.org/Lonami/Telethon" target="_blank" rel="noopener noreferrer">https://codeberg.org/Lonami/Telethon</a></li>
+          <li><span class="src-title">Kurigram:</span> <a class="src-link" href="https://github.com/kurigram-org/kurigram" target="_blank" rel="noopener noreferrer">https://github.com/kurigram-org/kurigram</a> · <span class="src-title">teleproto:</span> npm <code>teleproto</code> · <span class="src-title">tdl:</span> <a class="src-link" href="https://github.com/iyear/tdl" target="_blank" rel="noopener noreferrer">https://github.com/iyear/tdl</a></li>
+          <li><span class="src-title">gotd/td PR #2008:</span> in-flight/RTT modeli, 2026 üretim ölçümü (tek bağlantı ~8,5 MiB/s; 16 bağlantı ~12–14 MiB/s) <a class="src-link" href="https://github.com/gotd/td/pull/2008" target="_blank" rel="noopener noreferrer">https://github.com/gotd/td/pull/2008</a></li>
+          <li><span class="src-title">Nekmo/telegram-upload benchmark:</span> 1→10 chunk, 4,6→48,4 MiB/s (2 GiB, 600 Mbit) <a class="src-link" href="https://docs.nekmo.org/telegram-upload/upload_benchmark.html" target="_blank" rel="noopener noreferrer">https://docs.nekmo.org/telegram-upload/upload_benchmark.html</a></li>
+          <li><span class="src-title">Teldrive:</span> çoklu hesap/bot havuzu, <code>upload-threads</code>, risk uyarıları <a class="src-link" href="https://tgdrive.github.io/teldrive/" target="_blank" rel="noopener noreferrer">https://tgdrive.github.io/teldrive/</a></li>
+        </ul>
+
+        <p class="src-group">Bu çalışmanın ek dosyaları <span class="muted">(yerel, bağlantı değil)</span></p>
+        <ul class="local-files">
+          <li>arastirma/00-sentez-raporu.md</li>
+          <li>arastirma/01-protokol-ve-tdlib.md</li>
+          <li>arastirma/02-kutuphaneler.md</li>
+          <li>arastirma/03-ag-dc-limitler.md</li>
+          <li>arastirma/04-saha-benchmark.md</li>
+          <li>arastirma/test-sonuclari.md</li>
+          <li>arastirma/test-*.log</li>
+          <li>arastirma/ornek_hizli_yukle.py</li>
+          <li>arastirma/cok_baglanti_test.py</li>
+        </ul>
+        <p class="table-note">Test logları ham çıktıdır; <code>\r</code> (satır başı) karakterleri içerir. Bu rapordaki sayılar <code>arastirma/test-sonuclari.md</code> özetiyle ve ham loglarla karşılaştırılmıştır. Flood sayılarında ham log esas alındı (ör. c=16 tanılama koşusunda logda 9 flood satırı vardır; özet tabloda daha az sayı yazılmıştı). Aynı nedenle “logda flood yok” satırları, varsayılan eşik nedeniyle sessizce uyutulmuş flood'ları dışlamaz.</p>
+      </section>
+
+      <!-- ===================== 12. TEST KOŞULLARI ===================== -->
+      <section class="section" id="bolum-12" aria-labelledby="baslik-12">
+        <header class="sec-head">
+          <span class="sec-num" aria-hidden="true">12</span>
+          <div>
+            <p class="kicker">Şeffaflık</p>
+            <h2 id="baslik-12">Test koşulları, sınırlar ve feragat</h2>
+          </div>
+        </header>
+        <p class="lead">Bu raporun sayıları belirli bir gün, sunucu, hesap ve dosyayla sınırlıdır. Kendi ortamınızda farklı sonuç almanız normaldir; karar vermeden önce kendi ölçümünüzü yapın.</p>
+
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Test koşulları tablosu">
+          <table class="cmp">
+            <caption><strong>Tablo 14.</strong> Canlı testin koşulları. Tüm ölçümler 16 Aralık 2026'da bu sunucuda yapıldı.</caption>
+            <thead><tr><th scope="col">Koşul</th><th scope="col">Değer</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Tarih</th><td>16 Aralık 2026</td></tr>
+              <tr><th scope="row">Sunucu</th><td>Sofya, Bulgaristan (AS203380); 4 vCPU Xeon Gold 6140, 11 GiB RAM, 10G link (<code>eth0</code>), BBR açık</td></tr>
+              <tr><th scope="row">DC4 RTT</th><td>ICMP 29–33 ms; yükleme sırasında TCP <code>rtt</code> 36,6 ms; <code>mtr</code> 36,3 ms; ilk atlamada 37–245 ms jitter</td></tr>
+              <tr><th scope="row">Cloudflare colo</th><td><strong>SOF</strong> (Sofya) — 75–86 MB/s'lik uplink ölçümü DC4 yolu için temsili değil</td></tr>
+              <tr><th scope="row">Test dosyası</th><td>256 MiB rastgele (<code>268.435.456 B</code>), 512 parça × 512 KiB</td></tr>
+              <tr><th scope="row">Hesap</th><td>Test hesabı; <strong>DC4, non-premium</strong>; 4000 parça sınırı</td></tr>
+              <tr><th scope="row">Yazılım</th><td>Telethon 1.46.0, Python 3.10.12, cryptg 0.5.2 (ayrı klasörden <code>PYTHONPATH</code> ile; venv'e kurulmadı), pyaes 1.6.1 mevcut</td></tr>
+              <tr><th scope="row">Yöntem</th><td><code>--test</code> modu (mesaj göndermez, yalnızca <code>saveBigFilePart</code>); aksi belirtilmedikçe tek bağlantı ve 512 KiB parça; her koşu 1 kez (<code>c=16</code> birkaç kez); 2 gerçek gönderim (256 MiB <code>c=16</code>; 52 KB MP4 <code>c=4</code>)</td></tr>
+              <tr><th scope="row">Flood ayarı</th><td><code>HIZ_FLOOD_THRESHOLD</code> varsayılan 300 sn; “flood eşiği 0” koşularında 0 yapılarak 2 sn'lik flood'lar loglandı</td></tr>
+              <tr><th scope="row">Hız birimleri</th><td>Kaynaklardaki gibi MB/s (1 MB/s ≈ 8 Mbps); test dosyası MiB cinsinden. 19,8 MB/s ≈ 158 Mbps</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Sınırlar ve bilinmeyenler</h3>
+        <ul>
+          <li><strong>Tek dosya boyutu 256 MiB.</strong> 700 MB–4 GB davranışı doğrusal tahmindir; 700 MB ayrıca ölçülmedi. 1 GiB+ dosyada başlangıç gecikmesi daha az baskın olur; hız birkaç MB/s oynayabilir.</li>
+          <li><strong>Tek VPS, tek hesap, tek DC, tek zaman dilimi.</strong> Tekrar sayısı sınırlı (her koşu 1 kez); ağ koşulları, sunucu yükü ve rota saat saat değişebilir. 19–20 MB/s evrensel bir tavan değildir.</li>
+          <li><strong>Premium test edilmedi.</strong> Hesap non-premiumdu; Premium'un hız/plato üzerindeki etkisi ve 4 GB dosya yolu bu testte denenmedi. <code>FLOOD_PREMIUM_WAIT</code> tetiklenmedi; eşiği bilinmiyor.</li>
+          <li><strong>Canlı değerler:</strong> 4000/8000 <code>upload_max_fileparts_*</code> resmî varsayılanlardır; sunucunun <code>help.getAppConfig</code> ile gönderdiği değerler farklı olabilir. Parça sayısı <code>FILE_PARTS_INVALID</code> ile de reddedilebilir.</li>
+          <li><strong>IPv6 canlı yükleme testi yapılmadı;</strong> yalnızca bağlantı/RTT ölçüldü. <code>use_ipv6=True</code> ile test edilmeli.</li>
+          <li><strong>Alternatifler denenmedi:</strong> harici URL, local Bot API, <code>getDocument<wbr>ByHash</code>, forwarding, çoklu hesap/Teldrive ve çok bağlantılı istemciler (teleproto/gotd/tdl) bu testte canlı çalıştırılmadı. Bu satırlardaki sayılar resmî doküman, kaynak kodu, benchmark ve topluluk raporlarına dayanır; etiketleriyle belirtildi.</li>
+          <li><strong>Ölçüm ayrımı:</strong> “Ölçüm” etiketi bu testte bu makinede ölçülen; “Resmî” Telegram dokümanı/kaynak kodu; “Topluluk” üçüncü taraf raporu/benchmark; “Tahmin” model/hesap/doğrusal çıkarım. Teorik tavanlar (Tablo 5) modeldir; gerçekleşen hız değildir.</li>
+          <li><strong>Kanıt seviyesi:</strong> Plato için “VPS→DC4 yolu veya DC4 tarafı” yorumu kesin değildir; Amsterdam'dan aynı test yapılmadan ayrıştırılamaz. Nekmo 48,4 MiB/s (2023) ve gotd 12–14 MiB/s (2026) farklı ortamlardır; doğrudan karşılaştırılamaz.</li>
+          <li><strong>Video kuyruğu:</strong> Büyük kanallarda <code>video_processing_pending</code> gecikmesi ölçülmedi; upload süresiyle karıştırılmamalıdır.</li>
+          <li><strong>Küçük dosyalar:</strong> 52 KB'lık video testi yalnızca video akışının/özniteliklerinin çalıştığını gösterir; hız ölçümü değildir.</li>
+        </ul>
+
+        <div class="callout warn">
+          <p class="ct">Feragat</p>
+          <p>Bu rapor bir araştırma ve ölçüm özetidir; <strong>yatırım tavsiyesi değildir</strong>. Telegram'ın API'si, limitleri, fiyatlandırması ve anti-abuse davranışı haber verilmeden değişebilir. Kendi ortamınızda ölçmeden, özellikle çoklu hesap/bot havuzu veya harici URL gibi riskli yöntemlere başvurmadan önce güncel resmî dokümanları ve Telegram ToS'unu kontrol edin. Bu raporda test hesabının kimlik bilgileri, telefon numarası, hesap kimliği, kullanıcı adı, oturum dosyası yolu veya API anahtarı yer almaz; hesap yalnızca “test hesabı (DC4, non-premium)” olarak anılır. Örnek komutlardaki kanal/konu yer tutucuları gerçek değer değildir.</p>
+        </div>
+
+        <div class="callout tip">
+          <p class="ct">Son söz</p>
+          <p>Bu sunucuda 2,4 MB/s'den 19,8 MB/s'ye çıkan şey sihir değil: <strong>doğru şifreleme arka ucu + aynı bağlantıda paralel parça</strong>. 20 MB/s'nin üstü ise bu ortamda ağın/DC yolunun sınırı; orası için Amsterdam'a bakmak, orada ölçmek ve çok bağlantılı bir istemciyi orada denemek gerekir. Önce 1. bölümdeki iki adımı uygulayın; gerisi ölçümle gelir.</p>
+        </div>
+      </section>
+
+    </div><!-- /.content -->
+  </div><!-- /.layout -->
+</main>
+
+<footer class="site-footer">
+  <div class="footer-inner">
+    <p><strong>Telegram'da maksimum upload hızı</strong> — araştırma + canlı test raporu · 16 Aralık 2026 · Test hesabı: DC4, non-premium.</p>
+    <p>Tek dosya, harici kaynak yok. Ölçümler bu sunucuda yapıldı; kendi ortamınızda farklılık gösterebilir. <a class="to-top" href="#ust">↑ Başa dön</a></p>
+  </div>
+</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ---- okuma ilerlemesi + aktif bölüm vurgusu ---- */
+  var bar = document.getElementById('progress-bar');
+  var links = Array.prototype.slice.call(document.querySelectorAll('.toc-list a[href^="#"]'));
+  var sections = Array.prototype.slice.call(document.querySelectorAll('main section[id]'));
+  var currentId = '';
+  var ticking = false;
+
+  function setActive(id) {
+    if (id === currentId) return;
+    currentId = id;
+    links.forEach(function (a) {
+      var on = a.getAttribute('href') === '#' + id;
+      a.classList.toggle('active', on);
+      if (on) { a.setAttribute('aria-current', 'location'); } else { a.removeAttribute('aria-current'); }
+    });
+  }
+
+  function update() {
+    ticking = false;
+    var doc = document.documentElement;
+    var y = window.pageYOffset || doc.scrollTop || 0;
+    var max = doc.scrollHeight - window.innerHeight;
+    if (bar) { bar.style.width = (max > 0 ? Math.min(100, Math.max(0, (y / max) * 100)) : 0) + '%'; }
+    var active = '';
+    for (var i = 0; i < sections.length; i++) {
+      if (sections[i].getBoundingClientRect().top <= 130) { active = sections[i].id; } else { break; }
+    }
+    setActive(active);
+  }
+
+  function requestUpdate() {
+    if (ticking) { return; }
+    ticking = true;
+    window.requestAnimationFrame(update);
+    /* rAF'ın geciktiği/çalışmadığı ortamlar için yedek zamanlayıcı */
+    window.setTimeout(function () { if (ticking) { update(); } }, 180);
+  }
+
+  window.addEventListener('scroll', requestUpdate, { passive: true });
+  window.addEventListener('resize', requestUpdate);
+  window.addEventListener('hashchange', requestUpdate);
+  update();
+
+  /* ---- yatay kaydırılabilir tablolar için ipucu ---- */
+  function updateTableHints() {
+    Array.prototype.forEach.call(document.querySelectorAll('.table-wrap'), function (wrap) {
+      var tip = wrap.nextElementSibling;
+      if (!tip || !tip.classList || !tip.classList.contains('scroll-tip')) {
+        tip = document.createElement('p');
+        tip.className = 'scroll-tip';
+        tip.textContent = 'Tabloyu yana kaydırabilirsiniz →';
+        wrap.parentNode.insertBefore(tip, wrap.nextSibling);
+      }
+      wrap.classList.toggle('has-overflow', wrap.scrollWidth > wrap.clientWidth + 2);
+    });
+  }
+  updateTableHints();
+  window.addEventListener('resize', updateTableHints);
+  window.addEventListener('load', updateTableHints);
+
+  /* ---- kod bloklarını kopyala ---- */
+  function fallbackCopy(text) {
+    return new Promise(function (resolve, reject) {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      if (ok) { resolve(); } else { reject(new Error('copy failed')); }
+    });
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(text).catch(function () { return fallbackCopy(text); });
+    }
+    return fallbackCopy(text);
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('.code'), function (block) {
+    var pre = block.querySelector('pre');
+    var btn = block.querySelector('.copy-btn');
+    if (!pre || !btn) return;
+    btn.hidden = false;
+    var resetTimer = null;
+    btn.addEventListener('click', function () {
+      var text = pre.textContent || pre.innerText || '';
+      copyText(text).then(function () {
+        btn.textContent = 'Kopyalandı ✓';
+        btn.classList.add('ok');
+        btn.classList.remove('fail');
+      }).catch(function () {
+        try {
+          var range = document.createRange();
+          range.selectNodeContents(pre);
+          var sel = window.getSelection();
+          if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+        } catch (e) { /* seçim yapılamadı; kullanıcı elle seçebilir */ }
+        btn.textContent = 'Kopyalanamadı — Ctrl+C';
+        btn.classList.add('fail');
+        btn.classList.remove('ok');
+      }).then(function () {
+        if (resetTimer) { window.clearTimeout(resetTimer); }
+        resetTimer = window.setTimeout(function () {
+          btn.textContent = 'Kopyala';
+          btn.classList.remove('ok', 'fail');
+        }, 1800);
+      });
+    });
+  });
+})();
+</script>
+</body>
+</html>

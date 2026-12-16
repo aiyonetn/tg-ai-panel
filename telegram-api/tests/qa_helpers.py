@@ -15,7 +15,7 @@ import pytest
 ACTIVE_STATUSES = ("queued", "running", "uploading", "downloading", "sending")
 TERMINAL_STATUSES = ("done", "failed", "canceled")
 JOB_STATUSES = ("queued", "running", "uploading", "downloading", "sending", "done", "failed", "canceled")
-JOB_KINDS = ("upload", "send_message", "download")
+JOB_KINDS = ("upload", "send_message", "download", "forward", "album")
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
 

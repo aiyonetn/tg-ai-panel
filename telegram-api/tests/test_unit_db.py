@@ -1,4 +1,4 @@
-"""Telegram'sız birim testleri: `tgapi.db` — SQLite job deposu, idempotency, restart kurtarma."""
+"""Telegram'sız birim testleri: `tgapi.persistence` — SQLite job deposu, idempotency, restart kurtarma."""
 from __future__ import annotations
 
 import hashlib
@@ -8,14 +8,11 @@ from datetime import datetime, timezone
 
 import pytest
 
-from tgapi.db import (
-    Database,
-    default_progress,
-    iso_utc,
-    new_job_id,
-    utc_now,
-)
-from tgapi.errors import CANCELED_ERROR, SERVER_RESTARTED_ERROR
+from tgapi.domain.errors import CANCELED_ERROR, SERVER_RESTARTED_ERROR
+from tgapi.domain.ids import new_job_id
+from tgapi.domain.time import iso_utc, utc_now
+from tgapi.persistence.database import Database
+from tgapi.persistence.repositories import JobsRepository, default_progress
 
 pytestmark = [pytest.mark.unit]
 
@@ -26,7 +23,7 @@ ACCOUNT = "test"
 def db(tmp_path):
     database = Database(tmp_path / "tgapi.sqlite3")
     database.init()
-    yield database
+    yield JobsRepository(database)
     database.close()
 
 
@@ -114,13 +111,13 @@ def test_create_and_get_job(db):
     assert fetched["request"] == job["request"]
     assert db.get_job("job_yok") is None
 
-    public = Database.public_job(fetched)
+    public = JobsRepository.public_job(fetched)
     assert set(public) == {
         "id", "kind", "account", "status", "created_at", "started_at", "finished_at",
         "idempotency_key", "request", "progress", "result", "error",
     }, f"public_job iç alan sızdırıyor: {sorted(public)}"
     assert "request_hash" not in public and "source_job_id" not in public
-    assert Database.public_job(None) is None
+    assert JobsRepository.public_job(None) is None
 
 
 def test_create_job_with_progress_and_source(db):
@@ -333,40 +330,41 @@ def test_cancel_queued_job(db):
 def test_list_jobs_filters_and_order(tmp_path):
     database = Database(tmp_path / "list.sqlite3")
     database.init()
+    jobs = JobsRepository(database)
     try:
-        a = _create(database, kind="upload", account="test", key=None)
-        b = _create(database, kind="send_message", account="test", key=None)
-        c = _create(database, kind="upload", account="a", key=None)
-        d = _create(database, kind="upload", account="test", key=None)
-        database.finish_job(d["id"], "done", result={"ok": 1})
+        a = _create(jobs, kind="upload", account="test", key=None)
+        b = _create(jobs, kind="send_message", account="test", key=None)
+        c = _create(jobs, kind="upload", account="a", key=None)
+        d = _create(jobs, kind="upload", account="test", key=None)
+        jobs.finish_job(d["id"], "done", result={"ok": 1})
 
-        items, total = database.list_jobs(account="test", limit=100)
+        items, total = jobs.list_jobs(account="test", limit=100)
         ids = [j["id"] for j in items]
         assert total == 3 and len(items) == 3, f"account=test: total={total}, len={len(items)}"
         assert set(ids) == {a["id"], b["id"], d["id"]}
         assert c["id"] not in ids, "farklı hesap sızmamalı"
         assert ids == [d["id"], b["id"], a["id"]], "yeniden eskiye sıralama (created_at DESC, rowid DESC)"
 
-        items, total = database.list_jobs(account="test", status="done", limit=100)
+        items, total = jobs.list_jobs(account="test", status="done", limit=100)
         assert [j["id"] for j in items] == [d["id"]] and total == 1
 
-        items, total = database.list_jobs(account="test", kind="send_message", limit=100)
+        items, total = jobs.list_jobs(account="test", kind="send_message", limit=100)
         assert [j["id"] for j in items] == [b["id"]] and total == 1
 
-        items, total = database.list_jobs(kind="upload", limit=100)
+        items, total = jobs.list_jobs(kind="upload", limit=100)
         assert set(j["id"] for j in items) == {a["id"], c["id"], d["id"]} and total == 3
 
-        items, total = database.list_jobs(account="test", status="queued", kind="upload", limit=100)
+        items, total = jobs.list_jobs(account="test", status="queued", kind="upload", limit=100)
         assert [j["id"] for j in items] == [a["id"]] and total == 1
 
-        items, total = database.list_jobs(account="test", limit=2, offset=0)
+        items, total = jobs.list_jobs(account="test", limit=2, offset=0)
         assert len(items) == 2 and total == 3, "total filtreye uyan toplam olmalı"
-        page2, total2 = database.list_jobs(account="test", limit=2, offset=2)
+        page2, total2 = jobs.list_jobs(account="test", limit=2, offset=2)
         assert len(page2) == 1 and total2 == 3
         assert [j["id"] for j in page2] == [a["id"]]
         assert [j["id"] for j in items] + [j["id"] for j in page2] == [d["id"], b["id"], a["id"]], "sayfalama tüm kayıtları kapsamalı"
 
-        empty, total_empty = database.list_jobs(status="canceled", limit=10)
+        empty, total_empty = jobs.list_jobs(status="canceled", limit=10)
         assert empty == [] and total_empty == 0
     finally:
         database.close()
@@ -446,26 +444,28 @@ def test_persistence_across_reopen(tmp_path):
     path = tmp_path / "persist.sqlite3"
     db1 = Database(path)
     db1.init()
-    job, _ = db1.create_or_get_job(
+    jobs1 = JobsRepository(db1)
+    job, _ = jobs1.create_or_get_job(
         kind="upload", account=ACCOUNT, request={"file_path": "/tmp/p.bin", "dry_run": True},
         request_hash="h-persist", idempotency_key="anahtar-persist",
     )
-    db1.try_start_job(job["id"])
-    db1.update_progress(job["id"], {**default_progress(1024, 2), "bytes_done": 1024, "parts_done": 2, "percent": 100.0})
-    db1.finish_job(job["id"], "done", result={"message_id": 445, "verification": {"size_ok": True}})
+    jobs1.try_start_job(job["id"])
+    jobs1.update_progress(job["id"], {**default_progress(1024, 2), "bytes_done": 1024, "parts_done": 2, "percent": 100.0})
+    jobs1.finish_job(job["id"], "done", result={"message_id": 445, "verification": {"size_ok": True}})
     db1.close()
 
     db2 = Database(path)
     db2.init()
+    jobs2 = JobsRepository(db2)
     try:
-        got = db2.get_job(job["id"])
+        got = jobs2.get_job(job["id"])
         assert got is not None, "job yeniden açılışta kaybolmamalı"
         assert got["status"] == "done"
         assert got["result"] == {"message_id": 445, "verification": {"size_ok": True}}
         assert got["progress"]["bytes_done"] == 1024
         assert got["created_at"] == job["created_at"]
         # Idempotency kaydı da kalıcı: aynı anahtar + aynı hash replay
-        replay, replayed = db2.create_or_get_job(
+        replay, replayed = jobs2.create_or_get_job(
             kind="upload", account=ACCOUNT, request={"file_path": "/tmp/p.bin", "dry_run": True},
             request_hash="h-persist", idempotency_key="anahtar-persist",
         )

@@ -8,10 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from tgapi import auth as auth_mod
-from tgapi import config as config_mod
-from tgapi import paths as paths_mod
-from tgapi.errors import ApiError
+from tgapi.config import settings as config_mod
+from tgapi.domain.errors import ApiError
+from tgapi.security import auth as auth_mod
+from tgapi.security import paths as paths_mod
+from tgapi.security import request_ids
 
 pytestmark = [pytest.mark.unit]
 
@@ -155,8 +156,8 @@ def test_validate_thumbnail_path_rules(tmp_path):
 # ===========================================================================
 def test_sanitize_request_id_accepts_safe_values():
     for value in ("qa-req-0001", "req_ab12cd34", "abc.def-123", "A_" * 32):
-        assert auth_mod.sanitize_request_id(value) == value.strip(), f"güvenli değer reddedildi: {value!r}"
-    assert auth_mod.sanitize_request_id("  qa-1  ") == "qa-1", "baştaki/sondaki boşluk kırpılmalı"
+        assert request_ids.sanitize_request_id(value) == value.strip(), f"güvenli değer reddedildi: {value!r}"
+    assert request_ids.sanitize_request_id("  qa-1  ") == "qa-1", "baştaki/sondaki boşluk kırpılmalı"
 
 
 @pytest.mark.parametrize(
@@ -173,11 +174,11 @@ def test_sanitize_request_id_accepts_safe_values():
     ],
 )
 def test_sanitize_request_id_rejects_unsafe(raw):
-    assert auth_mod.sanitize_request_id(raw) is None, f"güvensiz değer kabul edildi: {raw!r}"
+    assert request_ids.sanitize_request_id(raw) is None, f"güvensiz değer kabul edildi: {raw!r}"
 
 
 def test_generate_request_id_format_and_uniqueness():
-    ids = {auth_mod.generate_request_id() for _ in range(30)}
+    ids = {request_ids.generate_request_id() for _ in range(30)}
     assert len(ids) == 30, "request_id'ler benzersiz olmalı"
     for rid in ids:
         assert re.fullmatch(r"req_[0-9a-f]{8}", rid), f"request_id biçimi: {rid!r}"

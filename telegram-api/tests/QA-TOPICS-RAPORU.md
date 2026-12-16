@@ -53,13 +53,13 @@
 
 | Vaka | Beklenen (CONTRACT §10.1 / task-11) | Canlı sonuç |
 |---|---|---|
-| Regular Show `-1001234567001`, `account=test` | 200, zarf, chat forum, `count=8`, 9 öğe (General id=1 + 8 sezon) | ✅ `chat={id:-1001234567001, is_forum:true}`, `count:8`, 9 öğe; sıra `[180,154,117,43,14,2,217,81,1]`; başlıklar `🎬 Sezon 07/06/05/03/02/01/08/04` + `General`; `top_message`: 180→256, 154→255, 117→253, 43→251, 14→248, 2→247, 217→245, 81→116, 1→1 |
+| Regular Show `-1003930719892`, `account=test` | 200, zarf, chat forum, `count=8`, 9 öğe (General id=1 + 8 sezon) | ✅ `chat={id:-1003930719892, is_forum:true}`, `count:8`, 9 öğe; sıra `[180,154,117,43,14,2,217,81,1]`; başlıklar `🎬 Sezon 07/06/05/03/02/01/08/04` + `General`; `top_message`: 180→256, 154→255, 117→253, 43→251, 14→248, 2→247, 217→245, 81→116, 1→1 |
 | Alan tipleri | `id/top_message/unread_count` int, `closed/pinned/hidden` bool, `date` ISO-8601 UTC\|null, `icon_color` int | ✅ 9 öğenin tümü (tarihler `...Z`, `icon_color` int); General `id=1`, `title="General"`, `top_message=1` |
 | `q=Sezon 07` (+ `sezon 07`) | yalnız eşleşen(ler) | ✅ 1 öğe: `[180]` `"🎬 Sezon 07"`, `count=1`; küçük harf de aynı |
 | `q=""` / eşleşmeyen q | boşsa yok / boş liste | ✅ `q=""` → tam liste (9 öğe, count 8); eşleşmeyen → `items=[]`, `count=0` |
 | `limit=3` / `limit=1` | en fazla 3 / 1 öğe; `count` toplam | ✅ `[180,154,117]`, `count=8`; `limit=1` → `[180]`, `count=8` |
 | `limit` sınırları | 1..100 | ✅ `0, 101, -1, "abc"` → 422 `VALIDATION_ERROR` zarfı (`retryable=false`) |
-| Adventure Time `-1001234567003` | 13 öğe, `count=12`; 316 Extras, 300 Sezon 00, 285 Sezon 10, 2 Sezon 01, 30/58/86/114/168/213/240/269 Sezon 02–09 | ✅ 13 öğe, `count:12`, sıra `[1,316,300,285,269,240,213,168,114,86,58,30,2]`; başlıklar: `General`, `🎬 Ekstralar (Extras)`, `🎬 Sezon 00 (Kısa Bölümler)`, `🎬 Sezon 10`, `🎬 Sezon 09`…`🎬 Sezon 01` (tüm ID→başlık eşlemesi doğrulandı) |
+| Adventure Time `-1004499591562` | 13 öğe, `count=12`; 316 Extras, 300 Sezon 00, 285 Sezon 10, 2 Sezon 01, 30/58/86/114/168/213/240/269 Sezon 02–09 | ✅ 13 öğe, `count:12`, sıra `[1,316,300,285,269,240,213,168,114,86,58,30,2]`; başlıklar: `General`, `🎬 Ekstralar (Extras)`, `🎬 Sezon 00 (Kısa Bölümler)`, `🎬 Sezon 10`, `🎬 Sezon 09`…`🎬 Sezon 01` (tüm ID→başlık eşlemesi doğrulandı) |
 | `account` verilmez | varsayılan hesap (`test`) | ✅ aynı liste (9 öğe, aynı sıra) |
 
 ### 3.2 `GET /v1/chats/{chat}/topics/{topic_id}`
@@ -70,7 +70,7 @@
 | `/topics/154`, `/topics/1` | — | ✅ 154: `"🎬 Sezon 06"`, `top_message=255`; 1: `"General"`, `top_message=1` |
 | `/topics/999999` | 404 `TOPIC_NOT_FOUND` (`retryable=false`) | ✅ mesaj `"Forum konusu bulunamadı: 999999"` (sözleşme ifadesini içerir), `details={chat,topic_id}` |
 | `/topics/abc`, `/topics/0`, `/topics/-5`, `/topics/1.5` | 422 zarfı | ✅ 422 `VALIDATION_ERROR` (`details.errors` ile) |
-| Forum olmayan `-1001234567002` / `me` | 400 `NOT_A_FORUM` (`retryable=false`) | ✅ list ve detay uçlarında; mesaj `"Sohbet forum grubu değil: '…'…"` |
+| Forum olmayan `-1004394009245` / `me` | 400 `NOT_A_FORUM` (`retryable=false`) | ✅ list ve detay uçlarında; mesaj `"Sohbet forum grubu değil: '…'…"` |
 | Bilinmeyen sohbet `-1009999999999`, `@yok_boyle_kullanici_xyz` | 400/404 zarf (`TARGET_INVALID`/`NOT_FOUND`) | ✅ 400 `TARGET_INVALID` (`retryable=false`), list ve detay |
 | Anahtarsız | 401 | ✅ 401 `UNAUTHORIZED` (list, detay, `messages?topic=`) |
 | `account=yok` | 404 `ACCOUNT_UNKNOWN` | ✅ list, detay, `messages?topic=` |
@@ -82,7 +82,7 @@ Yanıt şekli her vakada **`{"items":[…], "count":n}`** (ek alan yok; `count =
 
 | Vaka | Beklenen | Canlı sonuç |
 |---|---|---|
-| `chat=-1001234567001&topic=154&limit=3` | [255, 254, 179], her `reply_to` konu 154 | ✅ `[255,254,179]`; her biri `reply_to={reply_to_msg_id:154, reply_to_top_id:null}`; metinler `S06E09`, `S06E06`, `S06E28` |
+| `chat=-1003930719892&topic=154&limit=3` | [255, 254, 179], her `reply_to` konu 154 | ✅ `[255,254,179]`; her biri `reply_to={reply_to_msg_id:154, reply_to_top_id:null}`; metinler `S06E09`, `S06E06`, `S06E28` |
 | `topic=180&limit=3` | Sezon 07 mesajları | ✅ `[256,216,215]`; her `reply_to_msg_id=180`; metinler `S07E14`, `S07E36`, `S07E35` |
 | `topic=2&limit=3` | Sezon 01 mesajları | ✅ `[247,13,12]`; her `reply_to_msg_id=2`; metinler `S01E12`, `S01E11`, `S01E10` |
 | `topic=154&offset_id=179&limit=3` | sayfalama | ✅ `[178,177,176]`, hepsi reply 154 |
@@ -113,9 +113,9 @@ Yanıt şekli her vakada **`{"items":[…], "count":n}`** (ek alan yok; `count =
 | `tools/list` | ✅ **9 araç**: `tg_health`, `tg_list_accounts`, `tg_upload_file`, `tg_send_message`, `tg_get_job`, `tg_wait_job`, `tg_list_chats`, `tg_get_messages`, `tg_list_topics`; adlar benzersiz, tümünde description + object inputSchema |
 | `tg_list_topics` şeması | ✅ `chat` required (tek zorunlu); `account`, `limit` (int 1..100), `q` (string) opsiyonel |
 | `tg_get_messages` şeması | ✅ `topic` (int, min 1) opsiyonel; `chat` required; eski alanlar korunmuş |
-| `tg_list_topics {chat:"-1001234567001", limit:3}` | ✅ `isError=false`, zarf `ok=true`, `chat.is_forum=true`, `items` 3 öğe `[180,154,117]`, `count=8`; öğe alan/tipleri doğru; `180="🎬 Sezon 07"` |
-| `tg_list_topics {chat:"-1001234567001", q:"Sezon 07"}` | ✅ `isError=false`, `items=[180]`, `count=1` (q MCP'den API'ye iletilir) |
-| `tg_get_messages {chat:"-1001234567001", topic:154, limit:3}` | ✅ `isError=false`, `items=[255,254,179]`, `count=3`; her `reply_to` 154 |
+| `tg_list_topics {chat:"-1003930719892", limit:3}` | ✅ `isError=false`, zarf `ok=true`, `chat.is_forum=true`, `items` 3 öğe `[180,154,117]`, `count=8`; öğe alan/tipleri doğru; `180="🎬 Sezon 07"` |
+| `tg_list_topics {chat:"-1003930719892", q:"Sezon 07"}` | ✅ `isError=false`, `items=[180]`, `count=1` (q MCP'den API'ye iletilir) |
+| `tg_get_messages {chat:"-1003930719892", topic:154, limit:3}` | ✅ `isError=false`, `items=[255,254,179]`, `count=3`; her `reply_to` 154 |
 | `tg_list_topics {chat:"me"}` | ✅ `isError=true`, `ok=false`, `error.code="NOT_A_FORUM"`, `retryable=false`, `request_id` var |
 | `tg_list_topics {chat:"-1009999999999"}` | ✅ `isError=true`, `error.code="TARGET_INVALID"` |
 | `tg_get_messages {chat:"me", topic:1}` | ✅ `isError=true`, `error.code="NOT_A_FORUM"` |
@@ -152,7 +152,7 @@ Yanıt şekli her vakada **`{"items":[…], "count":n}`** (ek alan yok; `count =
 ## 5. Sınırlar (QA kapsamı dışında kalanlar)
 
 - **`a` hesabı:** Kural gereği hiç kullanılmadı; topic uçlarının `a` hesabıyla davranışı, üyelik/izin farkları doğrulanmadı.
-- **Topic üyeliği/izni:** Topic listesi üyeliğe/izne bağlıdır; test hesabının erişebildiği iki forum grubu (`-1001234567001`, `-1001234567003`) dışında (üye olunmayan/gizli/izinsiz forum) davranış canlıda doğrulanmadı.
+- **Topic üyeliği/izni:** Topic listesi üyeliğe/izne bağlıdır; test hesabının erişebildiği iki forum grubu (`-1003930719892`, `-1004499591562`) dışında (üye olunmayan/gizli/izinsiz forum) davranış canlıda doğrulanmadı.
 - **`me` forum değil:** `me` yalnız 400 `NOT_A_FORUM` vakası olarak doğrulandı; `me`'de topic listesi/detayı başka bir davranış göstermez.
 - **`@kullanıcıadı` ile forum çözümleme:** Forum gruplarının `username` alanı `null` olduğundan topic uçlarında `@kullanıcıadı` ile geçerli bir forum grubuna erişim canlı test edilemedi; bilinmeyen `@` hedefi `TARGET_INVALID` olarak doğrulandı (sayısal ID ve `me` kullanıldı).
 - **`ForumTopicDeleted` / liste yedeği:** Silinmiş konu olmadığı için `ForumTopicDeleted` atlama ve `getForumTopicsByID` bulunamayınca liste yedeği senaryosu canlıda tetiklenemedi; yalnız `999999 → 404 TOPIC_NOT_FOUND` doğrulandı.

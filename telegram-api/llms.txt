@@ -1,7 +1,7 @@
 # TG AI Panel — llms.txt
 
 > AI ajanları için kısa özet. Ayrıntılı rehber: `docs/AI_KULLANIM.md`.
-> Tam şema: `docs/openapi.json` (22 yol / 25 HTTP işlemi). İnsan dokümanı: `README.md`.
+> Tam şema: `docs/openapi.json` (24 yol / 27 HTTP işlemi). İnsan dokümanı: `README.md`.
 
 ## Özet
 
@@ -9,12 +9,17 @@ Yerel Telegram kullanıcı hesabı için yüksek hızlı **dosya yükleme + mesa
 yönetimi** REST/JSON API'si (v0.1.0). `cryptg` + 512 KiB parçalar + tek
 bağlantıda paralel parça (8–16), async job modeli, idempotency, adil hata
 zarfı, `dry_run` hız testi, doğrulama, OpenAPI, stdlib Python istemcisi
-(`tgapi_client.py`) ve MCP stdio sunucusu (`mcp_server.py`; **12 araç**).
+(`tgapi_client.py`) ve MCP stdio sunucusu (`mcp_server.py`; **14 araç**).
 
 Bu sürümde ayrıca: **arama** (`GET /v1/search`; global/sohbet/forum konusu),
 **mükerrer ön kontrol** (`POST /v1/uploads/precheck` + `uploads` `precheck:true`
 → 409 `DUPLICATE_UPLOAD`), **indirme** (`POST /v1/downloads`; `kind=download`,
-`downloading`), **olaylar** (webhook'lar + `GET /v1/jobs/{id}/events` SSE),
+`downloading`), **iletme** (`POST /v1/forward`; `kind=forward`; Telegram
+forward; `hide_author` → `drop_author`, `drop_media_captions`), **albüm/çoklu
+dosya** (`POST /v1/albums`; `kind=album`; 1..10 dosya tek job'da; aynı medya
+sınıfındaki öğeler tek Telegram medya grubu, karışık sınıf — video + `.srt`/
+`.vtt` — ayrı ardışık mesajlar, yine tek job), **olaylar**
+(webhook'lar + `GET /v1/jobs/{id}/events` SSE),
 **yanıt** (`reply_to_message_id`), **medya meta verisi**
 (`duration`/`width`/`height` + `file_sha256`), forum **topics** (salt okunur).
 
@@ -31,7 +36,7 @@ Bu sürümde ayrıca: **arama** (`GET /v1/search`; global/sohbet/forum konusu),
   ve indirme grup okumaları salt okunurdur. Topic ID = mesajlardaki `reply_to`
   = `topics` listesindeki `id`. `a` hesabı test edilmedi.
 - Sınırlar: non-premium **2 GiB / 4000 parça**, premium **4 GiB / 8000 parça**;
-  hesap başına aynı anda **1** çalışan iş (upload/mesaj/indirme aynı kuyruk);
+  hesap başına aynı anda **1** çalışan iş (upload/mesaj/indirme/iletme/albüm aynı kuyruk);
   dosya yolu yerel ve izinli kök altında (`TGAPI_ALLOWED_ROOTS`: `~`, `/tmp`);
   tek süreç/tek worker; `a` hesabı yok.
 
@@ -53,18 +58,46 @@ Bu sürümde ayrıca: **arama** (`GET /v1/search`; global/sohbet/forum konusu),
    "idempotency_key": "..."}` → wait → `result.message_id`. Yanıt için
    `"reply_to_message_id": 450` ekleyin → `result.reply_to`.
 8. Arama: `GET /v1/search?q=Regular%20Show&limit=3` (global) veya
-   `?q=Eileen&chat=-1001234567001&topic=180&limit=5` (msg 256) → `message.id`
+   `?q=Eileen&chat=-1003930719892&topic=180&limit=5` (msg 256) → `message.id`
    ile yanıt/indirme hedefleyin.
 9. İndirme: `POST /v1/downloads` + `{"chat":"me","message_id":444,
    "dest_dir":"/tmp/tgapi_indirilenler"}` → 202 job (`kind=download`);
    `/wait` → `result.path/size/sha256/media_type/duration/width/height`.
+9b. İletme (forward): `POST /v1/forward` + `{"chat":"me","message_id":480,
+    "target":"me"}` → 202 job (`kind=forward`); `/wait` → `result.message_id`,
+    `chat_id`, `forwarded_from`, `verification:{author_hidden,caption_dropped}`.
+    `hide_author:true` orijinal göndereni gizler; `drop_media_captions:true`
+    caption'ı atar ve **`hide_author:true` şarttır** (yoksa 422). Korunan
+    içerik → job `failed` + `FORWARD_NOT_ALLOWED`. İçerik yeniden yüklenmez;
+    mesaj senin hesabından forward görünür; tek mesaj (forward albüm/çoklu
+    mesaj desteklemez; çoklu dosya için 9c).
+9c. Albüm (çoklu dosya): `POST /v1/albums` + `{"target":"me","items":[
+    {"file_path":"/tmp/bolum.mp4","caption":"🎬 Bölüm 1","as":"video"},
+    {"file_path":"/tmp/bolum.srt"}]}` → 202 job (`kind=album`); `/wait` →
+    `result:{chat_id,topic,date,count,message_ids,grouped,grouped_id,
+    groups:[{indexes,message_ids,grouped_id,grouped}],items:[{index,message_id,
+    file_name,size,sha256,media_type,subtitle,grouped_id,document,
+    verification:{size_ok,remote_size}}],verification:{count,all_size_ok,grouped},
+    upload_seconds,send_seconds,total_seconds,avg_mb_s,flood_waits,retries}`.
+    1..10 öğe (boş/>10 → 422 `VALIDATION_ERROR`). Telegram `sendMultiMedia`
+    farklı medya sınıflarını aynı grupta kabul etmez (`400 MEDIA_INVALID`):
+    aynı sınıf öğeler (tümü video veya tümü belge; ör. 2 `.srt`) tek Telegram
+    medya grubunda birleşir (`grouped=true`, ortak `grouped_id`); karışık sınıf
+    (video + `.srt`/`.vtt`) `media_class` başına ayrı ardışık mesajlarda gider
+    (`grouped=false`, `grouped_id=null`, `groups` 2 tek-öğeli koşu) — yine
+    **tek job** (ikinci job/kuyruk yok; öğe sırası/caption korunur). Video
+    `as=document` + `.srt` aynı grupta birleşir ama video oynatımı/attribute'u
+    kaybolur (önerilmez). `.srt`/`.vtt`/`.ass`/`.ssa` auto'da doküman; öğeler
+    sırayla yüklenir; **dry_run yok**; foto ayrı tür değil (doküman); 1 öğe
+    gruplanmaz (`grouped:false`); altyazının Telegram istemcisinde videoya
+    otomatik bağlanması doğrulanmadı (ürün vaadi değil).
 10. Olaylar: `POST /v1/webhooks` (secret yalnız create'te) → job terminal
     olunca `job.done`/`job.failed`/`job.canceled` imzalı POST; veya
     `GET /v1/jobs/{id}/events` SSE (`curl -N -H "X-API-Key: ..."`).
 11. Forum (salt okunur): `GET /v1/chats/{chat}/topics?limit=10&q=...` → konu
     `id` → `GET /v1/messages?chat={chat}&topic={id}&limit=...`. Örnek:
-    `-1001234567001` Regular Show; `topics/180` → "🎬 Sezon 07"; `topic=154` →
-    Sezon 06; `-1001234567003` Adventure Time. Gönderim gerekirse `topic`
+    `-1003930719892` Regular Show; `topics/180` → "🎬 Sezon 07"; `topic=154` →
+    Sezon 06; `-1004499591562` Adventure Time. Gönderim gerekirse `topic`
     gövde alanı (yalnızca gerçek kullanımda; testte gruplara göndermeyin).
 
 Yanıt zarfı: başarı `{"ok":true,"data":...,"request_id":"req_..."}`; hata
@@ -72,7 +105,7 @@ Yanıt zarfı: başarı `{"ok":true,"data":...,"request_id":"req_..."}`; hata
 Her zaman `ok` ve `error.code` alanlarını kontrol edin; işin kendi hatası job
 içindeki `status`/`error` alanındadır (`failed`/`canceled`).
 
-## Uçlar (22 yol / 25 işlem)
+## Uçlar (24 yol / 27 işlem)
 
 | Metot | Yol | Açıklama |
 |---|---|---|
@@ -83,7 +116,9 @@ içindeki `status`/`error` alanındadır (`failed`/`canceled`).
 | POST | `/v1/uploads/precheck` | Mükerrer ön kontrol (senkron, salt okunur, job yok): `{target, topic?, caption?, file_path?, hash?, scan_limit?, account?}` → `{exists, matches, scanned, target, topic, file, query}` |
 | GET | `/v1/search` | Arama (salt okunur): `q` (1..200 zorunlu), `chat?`, `topic?` (yalnız `chat` ile; forum değilse 400 `NOT_A_FORUM`), `limit` 1..100, `offset_id?`, `account?` → `{query, scope:{global,chat,topic}, items:[{chat,message}], count}` |
 | POST | `/v1/downloads` | İndirme job'ı (202): `message_link?` VEYA `chat`+`message_id`, `dest_dir` (mutlak, izinli kök), `filename?`, `idempotency_key?`, `account?` → job `kind=download`; medya yoksa job `failed` + `NO_MEDIA` |
-| GET | `/v1/jobs` | Job listesi; `account`, `status` (`downloading` dahil), `kind` (`upload`/`send_message`/`download`), `limit` 1..100, `offset` → `{items,count,total,limit,offset}` |
+| POST | `/v1/forward` | İletme (Telegram forward) job'ı (202): `message_link?` VEYA `chat`+`message_id`, `target` (zorunlu), `topic?` (≥1), `hide_author?`, `drop_media_captions?` (hide_author şart), `idempotency_key?`, `account?` → job `kind=forward`; korunan içerik job `failed` + `FORWARD_NOT_ALLOWED` |
+| POST | `/v1/albums` | Albüm/çoklu dosya job'ı (202): `{account?, target (zorunlu), items:[{file_path, caption?, parse_mode?, as?, supports_streaming?, thumbnail?}] (1..10), topic?, reply_to_message_id?, silent?, part_size_kb?, concurrency?, idempotency_key?}` → job `kind=album`; aynı sınıf (tümü video/belge) tek Telegram medya grubu (`grouped=true`), karışık sınıf (video + `.srt`) ayrı ardışık mesajlar (`grouped=false`, `result.groups`; yine tek job); boş `items`/>10 → 422 `VALIDATION_ERROR`; `reply_to_message_id` hedefi yoksa job `failed` + `MESSAGE_NOT_FOUND` (404 eşdeğeri, mesaj gitmez); `dry_run` yok; `.srt`/`.vtt`/`.ass`/`.ssa` auto'da doküman |
+| GET | `/v1/jobs` | Job listesi; `account`, `status` (`downloading` dahil), `kind` (`upload`/`send_message`/`download`/`forward`/`album`), `limit` 1..100, `offset` → `{items,count,total,limit,offset}` |
 | GET | `/v1/jobs/{job_id}` | Job durumu (`status`, `progress`, `result`, `error`) |
 | GET | `/v1/jobs/{job_id}/wait` | Terminal olana kadar bekle; `timeout_seconds` 0..600 (vars. 60) → `{job,timed_out}`; `timed_out:true` hata değil |
 | GET | `/v1/jobs/{job_id}/events` | **SSE** (`text/event-stream`): `event: job` (public job JSON), terminalde `event: end` + `{"job_id","status"}`, süre dolarsa `event: timeout`, `: ping`; `timeout_seconds` 1..300 (vars. 120); job yoksa 404 JSON |
@@ -126,6 +161,59 @@ avg_mb_s, flood_waits, retries}`.
 Hedef dosya varsa otomatik sonek (`ad (1).ext`); geçici `.part` hata/iptalde
 silinir; Telegram'dan silme yoktur.
 
+`POST /v1/forward` sonucu: `message_id`, `chat_id`, `topic`, `date`,
+`source{chat,message_id,message_link,topic}`, `hide_author`,
+`drop_media_captions`, `forwarded_from{from_id,from_name,date,channel_post,
+post_author}|null`, `verification{author_hidden,caption_dropped}` (`hide_author`
+false ise `author_hidden:null`; `drop_media_captions` false ise
+`caption_dropped:null`). Kaynak yok → job `failed` + `MESSAGE_NOT_FOUND`;
+korunan içerik (`ChatForwardsRestrictedError`) → `FORWARD_NOT_ALLOWED` (403,
+retryable=false); diğer RPC → `FORWARD_FAILED` (502, retryable=true). Tek
+mesaj; forward albüm/çoklu mesaj desteklemez (çoklu dosya için `POST /v1/albums`);
+`drop_author` göndereni gizler ama mesaj senin hesabından forward görünür.
+
+`POST /v1/albums` gövdesi: `items` (1..10; her öğede `file_path` zorunlu, mutlak,
+izinli kök + opsiyonel `caption`, `parse_mode` (`html`|`md`|null), `as`
+(`auto`|`video`|`document`; vars. auto; `.srt`/`.vtt`/`.ass`/`.ssa` auto'da
+doküman), `supports_streaming` (bool, vars. true), `thumbnail`
+(`auto`|`none`|JPG; vars. auto)), `target` (zorunlu), `account?`, `topic?` (≥1),
+`reply_to_message_id?` (≥1), `silent?`, `part_size_kb?` (128/256/512, vars.
+512), `concurrency?` (1..32), `idempotency_key?`. `extra="forbid"`; **dry_run
+yok**. Job durumu `queued → running → uploading → sending → done|failed|canceled`
+(upload ile aynı); öğeler **sırayla** yüklenir; tümü yüklendikten sonra tek
+`sending` adımı: `media_class` (`video`|`document`) başına **ardışık koşular**;
+her koşu tek `messages.sendMultiMedia` çağrısıdır (öğe başına önce
+`messages.uploadMedia` → `InputMediaDocument`; ham `InputMediaUploadedDocument`
+Telegram'da kabul edilmez). `reply_to_message_id` yalnız ilk koşuya; `topic` ve
+`silent` tüm koşulara uygulanır. Sonuç `result`: `chat_id`, `topic`, `date`,
+`count`, `message_ids`, `grouped` (tüm `message_ids` (>=2) aynı dolu
+`grouped_id`'ye sahipse `true`; tek öğe veya karışık sınıf → `false`),
+`grouped_id` (tüm mesajlar aynı dolu değilse `null`), `reply_to`,
+`reply_to_message_id`, `silent`, `groups:[{indexes,message_ids,grouped_id,
+grouped}]`, `items:[{index,message_id,file_name,size,sha256,media_type,
+subtitle,grouped_id,document,verification:{size_ok,remote_size}}]`,
+`verification:{count,all_size_ok,grouped}`, ek `upload_seconds`/`send_seconds`/
+`total_seconds`/`avg_mb_s`/`flood_waits`/`retries`. Homojen 2 öğe (ör. `.srt`+
+`.srt` veya 2 video) → `grouped=true`, ortak `grouped_id`, `groups` tek koşu;
+karışık (video + `.srt`) → `grouped=false`, `grouped_id=null`, `groups` 2
+tek-öğeli koşu. Hatalar: mevcut kodlar; `UPLOAD_FAILED`
+(502, retryable; `sendMultiMedia` RPC), `FLOOD_WAIT`, `FILE_NOT_FOUND`,
+`PATH_NOT_ALLOWED`, `FILE_TOO_LARGE`, `VIDEO_METADATA_FAILED`,
+`MESSAGE_NOT_FOUND` (job `failed`; reply hedefi yok, mesaj gitmez), `TARGET_INVALID`, `VALIDATION_ERROR`;
+**yeni hata kodu yok**. Sınırlar: max 10 öğe, dry-run yok, foto ayrı tür değil
+(doküman), öğeler sırayla yüklenir; farklı medya sınıfları aynı Telegram
+grubunda gruplanamaz (aynı sınıf tek grup, karışık sınıf ayrı ardışık
+mesajlar); altyazının istemcide videoya otomatik bağlanması doğrulanmadı.
+**Çok koşullu albümde (ör. video + `.srt`) `retry` aynı isteği yeni job olarak
+çalıştırır: tüm öğeleri yeniden yükler ve ilk koşuyu tekrar gönderir → çift
+mesaj riski (dedupe yok); koşular arasında iptal önceki koşuların gönderilmiş
+mesajlarını geri alamaz. `result.groups` yalnızca başarılı (`done`) job'da
+vardır; `failed`/`canceled` job'da `result` yoktur (`null`); kısmi gönderimde
+hangi mesajların gittiğini `GET /v1/messages` ile kontrol edin.** `thumbnail=auto`
+yalnız video için otomatik kapak üretir;
+açık JPG yolu video olmayan öğede de doğrulanır ve Telethon medyasına eklenir
+(yok sayılmaz).
+
 `POST /v1/uploads/precheck` eşleşme nedenleri: `caption` (trim + boşluk/satır
 normalize birebir), `size`, `name` (+size), `hash` (yerel `upload_hashes`
 defteri; `source:"uploads"`, `job_id` dolu). Yanıt: `{exists, matches:[{source,
@@ -155,8 +243,12 @@ bloklamaz. `secret` yalnız create'te; GET/PATCH/liste gizli; silme ucu yok.
 Kapsam `(account, kind, key)`. Aynı anahtar + aynı normalize gövde → mevcut job
 (200, `X-Idempotent-Replay: true`); aynı anahtar + farklı gövde → 409
 `IDEMPOTENCY_CONFLICT`. `reply_to_message_id` ve `precheck` hash'e dahildir.
-`downloads` request hash'i kaynak + dest + filename içerir. Gerçek
-gönderimlerde (`upload`, `send_message`) ve indirmede `idempotency_key`
+`downloads` request hash'i kaynak + dest + filename içerir; `forward` hash'i
+normalize kaynak + target + topic + hide_author + drop_media_captions içerir;
+`album` hash'i normalize öğeler (`file_path`/`caption`/`parse_mode`/`as`/
+`supports_streaming`/`thumbnail`) + target/topic/reply_to/silent/part_size_kb/
+concurrency içerir (dosya içeriği yok). Gerçek
+gönderimlerde (`upload`, `send_message`, `forward`, `album`) ve indirmede `idempotency_key`
 kullanın; ağ hatası sonrası **aynı** istekle tekrar deneyin.
 
 ## Hata kodları (retryable)
@@ -176,8 +268,14 @@ kullanın; ağ hatası sonrası **aynı** istekle tekrar deneyin.
 `LINK_INVALID` 400 (false) · `DEST_INVALID` 400 (false; `dest_dir` dosya;
 güvenli olmayan `filename` → `422 VALIDATION_ERROR`) ·
 `DOWNLOAD_FAILED` 502 (**true**) · `MESSAGE_NOT_FOUND` job failed (404
-eşdeğeri, false; indirmede kaynak mesaj yok veya yanıtta geçersiz
-`reply_to_message_id` → mesaj gitmez).
+eşdeğeri, false; indirmede kaynak mesaj yok veya yanıtta/albümde geçersiz
+`reply_to_message_id` → mesaj gitmez; forward'da kaynak mesaj yok) ·
+`FORWARD_FAILED` 502 (**true**) · `FORWARD_NOT_ALLOWED` 403 (false; korunan
+içerik `noforwards`; job `failed`; yeniden denemeyin). Albüm (`POST /v1/albums`)
+**yeni hata kodu getirmez**: `UPLOAD_FAILED` 502 (`sendMultiMedia` RPC, **true**),
+`VALIDATION_ERROR` 422 (boş `items`/>10 öğe/öğede `file_path` yok), `FLOOD_WAIT`,
+`FILE_NOT_FOUND`, `PATH_NOT_ALLOWED`, `FILE_TOO_LARGE`, `VIDEO_METADATA_FAILED`,
+`MESSAGE_NOT_FOUND` (job `failed`; reply hedefi yok, mesaj gitmez), `TARGET_INVALID`.
 
 Yalnızca `retryable=true` hatalarda artan backoff (2, 4, 8… sn, en fazla 6)
 ile tekrar deneyin. `retryable=false` ise isteği düzeltin veya kullanıcıya
@@ -187,7 +285,7 @@ bildirin. İstemci/MCP ek kodları: `CONNECTION_ERROR` (true), `TIMEOUT` (true),
 Webhook `test` teslim başarısız olsa da HTTP 200 + `delivered:false` döner
 (hata zarfı değil).
 
-## MCP araçları (`mcp_server.py`, stdio; 12 araç)
+## MCP araçları (`mcp_server.py`, stdio; 14 araç)
 
 `tg_health` · `tg_list_accounts` (account?) · `tg_upload_file` (file_path
 zorunlu; target, topic, caption, as, concurrency, part_size_kb, thumbnail,
@@ -201,7 +299,12 @@ offset_id, topic) · **`tg_search`** (q zorunlu 1..200; chat, topic, limit,
 offset_id, account) · **`tg_precheck_upload`** (file_path + target zorunlu;
 topic, caption, hash, scan_limit, account) · **`tg_download`** (dest_dir
 zorunlu; message_link VEYA chat+message_id; filename, account,
-idempotency_key, wait_seconds).
+idempotency_key, wait_seconds) · **`tg_forward`** (target zorunlu;
+message_link VEYA chat+message_id; topic, hide_author, drop_media_captions,
+account, idempotency_key, wait_seconds) · **`tg_send_album`** (items 1..10
+zorunlu dizi + target zorunlu; her öğede file_path zorunlu + caption,
+parse_mode, as, supports_streaming, thumbnail; topic, reply_to_message_id,
+silent, part_size_kb, concurrency, account, idempotency_key, wait_seconds).
 
 `tools/call` yanıtı: `{content:[{type:"text",text:"<JSON>"}], isError:bool}`;
 metin JSON'u başarıda `{ok:true,data,request_id}`, hatada
@@ -212,16 +315,23 @@ geçersiz link → `LINK_INVALID`. Job'ın kendisi `failed` ise (`NO_MEDIA`,
 `DOWNLOAD_FAILED` job error'ı, `FLOOD_WAIT`…) `isError:false` döner —
 `job.status`/`job.error` alanlarına bakın. `wait_seconds>0` verilirse araç işi
 bekler ve `{job,timed_out}` döndürür; `timed_out:true` hata değildir.
-`tg_download` için kaynak yok/çift → `VALIDATION_ERROR` (HTTP'ye gitmez).
+`tg_download` ve `tg_forward` için kaynak yok/çift ve `tg_forward` için
+`target` yok → `VALIDATION_ERROR` (HTTP'ye gitmez). `tg_forward`
+`drop_media_captions=true` + `hide_author` yok → `VALIDATION_ERROR`;
+`tg_forward` job `failed` (`FORWARD_NOT_ALLOWED`/`FORWARD_FAILED`) olsa bile
+`isError:false` döner. `tg_send_album` için `items` yok/boş/>10, öğede
+`file_path` yok/boş, `target` yok/boş → `VALIDATION_ERROR` (HTTP'ye gitmez);
+job `failed` (`UPLOAD_FAILED`/`FLOOD_WAIT`/`VIDEO_METADATA_FAILED`…) olsa bile
+`isError:false` döner; `dry_run` yoktur.
 **Webhook'lar için MCP aracı yoktur** (REST/`tgapi_client.py webhook`).
 
 MCP istemci yapılandırması: komut
-`~/tg-ai-panel/telegram-api/.venv/bin/python` (veya
+`/home/claudecodexsever/Projeler/3/telegram-api/.venv/bin/python` (veya
 `python3`), argüman
-`~/tg-ai-panel/telegram-api/mcp_server.py` (stdio); ortam
+`/home/claudecodexsever/Projeler/3/telegram-api/mcp_server.py` (stdio); ortam
 `TGAPI_URL` (vars. `http://127.0.0.1:8099`) ve `TGAPI_API_KEY` (yoksa
 `telegram-api/.env` okunur). stdout'a yalnızca JSON-RPC yazılır; loglar
-stderr'dedir. Duman testi: `.venv/bin/python examples/mcp_test.py` (47 kontrol).
+stderr'dedir. Duman testi: `.venv/bin/python examples/mcp_test.py` (62 kontrol).
 
 ## CLI (`tgapi_client.py`, stdlib) — kısa örnekler
 
@@ -229,34 +339,43 @@ stderr'dedir. Duman testi: `.venv/bin/python examples/mcp_test.py` (47 kontrol).
 P=.venv/bin/python
 $P tgapi_client.py health
 $P tgapi_client.py search --q "Regular Show" --limit 3
-$P tgapi_client.py search --q Eileen --chat -1001234567001 --topic 180 --json
-$P tgapi_client.py precheck --path /tmp/olcum.bin --target -1001234567001 --topic 180 --caption "…"
+$P tgapi_client.py search --q Eileen --chat -1003930719892 --topic 180 --json
+$P tgapi_client.py precheck --path /tmp/olcum.bin --target -1003930719892 --topic 180 --caption "…"
 $P tgapi_client.py upload --path /tmp/olcum.bin --target me --precheck --reply-to 450 --wait
 $P tgapi_client.py send --target me --text "yanıt" --reply-to 450 --wait
 $P tgapi_client.py download --chat me --message-id 444 --dest-dir /tmp/tgapi_indirilenler --wait
-$P tgapi_client.py download --message-link https://t.me/c/1234567001/256 --dest-dir /tmp/tgapi_indirilenler --wait
+$P tgapi_client.py download --message-link https://t.me/c/3930719892/256 --dest-dir /tmp/tgapi_indirilenler --wait
+$P tgapi_client.py forward --chat me --message-id 480 --target me --wait
+$P tgapi_client.py forward --chat me --message-id 480 --target me --hide-author --drop-media-captions --wait
+$P tgapi_client.py album --file "/tmp/bolum.mp4::🎬 Bölüm 1" --file /tmp/bolum.srt --target me --wait
+$P tgapi_client.py album --file /tmp/a.txt --file "/tmp/b.txt::ikinci" --target me --silent --wait --json
 $P tgapi_client.py jobs --kind download --limit 5
+$P tgapi_client.py jobs --kind forward --limit 5
+$P tgapi_client.py jobs --kind album --limit 5
 $P tgapi_client.py webhook list
 $P tgapi_client.py webhook create --hook-url http://127.0.0.1:8765/hook --events job.done --secret 'en-az-8-karakter' --disabled
 $P tgapi_client.py webhook patch wh_... --disabled
 $P tgapi_client.py webhook test wh_...                 # gerçek POST (opt-in)
 $P tgapi_client.py webhook deliveries wh_... --limit 5
 $P tgapi_client.py events job_1a2b3c4d5e6f --timeout-seconds 60
-$P tgapi_client.py topics --chat -1001234567001 --limit 5
+$P tgapi_client.py topics --chat -1003930719892 --limit 5
 ```
 
 Çıktı: `--json` zarf; insan modunda `search`/`precheck` özet, `download --wait`
-path/size/sha256/doğrulama, `webhook`/`events` okunaklı çıktı. Çıkış kodları:
+path/size/sha256/doğrulama, `forward --wait` kaynak/hedef/gönderen/doğrulama,
+`album --wait` chat/count/message_ids/grouped_id + koşular (groups) + öğe tablosu (dosya/message_id/boyut/tür/sha256),
+`webhook`/`events` okunaklı çıktı. Çıkış kodları:
 0 başarı, 1 API/ağ/iş hatası, 2 kullanım/yapılandırma. `upload --wait` /
-`send --wait` / `download --wait`: `done` → 0, aksi → 1. `events`: yalnız
+`send --wait` / `download --wait` / `forward --wait` / `album --wait`: `done` → 0, aksi → 1. `events`: yalnız
 `end`+`done` → 0. `search --q ""`, `--topic` `--chat`'siz, `precheck` hedefsiz,
-`download` kaynaksız/çift kaynak → 2.
+`download`/`forward` kaynaksız/çift kaynak, `--drop-media-captions` `--hide-author`'sız,
+`album` `--file`/`--target` eksik, >10 öğe, birden fazla `::` → 2.
 
 Yerel webhook alıcısı + Stremio örneği: `examples/webhook_receiver.py`
 (`--self-test` 14 kontrol; `--register --events job.done` uçtan uca; HMAC
 doğrulama; `--fail-first N` ile 3 deneme demosu). curl örnekleri:
-`examples/curl_examples.sh` (güvenli varsayılan; `--download`, `--sse`,
-`--webhook`, `--send` opt-in). Python demosu: `examples/python_client_demo.py`
+`examples/curl_examples.sh` (güvenli varsayılan; `--download`, `--forward`, `--album`,
+`--sse`, `--webhook`, `--send` opt-in). Python demosu: `examples/python_client_demo.py`
 (salt okunur varsayılan; `--download-small`, `--dry-run-mb`, `--send-small`).
 
 ## AI prompt'u için kısa sistem talimatı
@@ -274,8 +393,16 @@ doğrulama; `--fail-first N` ile 3 deneme demosu). curl örnekleri:
 > özetini göster, körlemesine tekrar gönderme. `NO_MEDIA` → medyası olan mesaj
 > seç. `LINK_INVALID`/`DEST_INVALID` → biçimi düzelt. Arama için `tg_search`
 > (global/sohbet/forum konusu), bulunan mesajı yanıtlamak için
-> `reply_to_message_id`, indirmek için `tg_download` kullan; hepsi salt
-> okunurdur. Forum gruplarında önce `tg_list_topics`, sonra
+> `reply_to_message_id`, indirmek için `tg_download` kullan; arama/indirme
+> salt okunurdur. İletmek için `tg_forward` (Telegram forward; testte
+> `target="me"`; `drop_media_captions` yalnız `hide_author=true` ile; korunan
+> içerikte `FORWARD_NOT_ALLOWED` → yeniden deneme, `tg_download` +
+> `tg_upload_file` alternatifini öner). Çoklu dosya / video + `.srt`/`.vtt`
+> altyazı için `tg_send_album` kullan (1..10 öğe tek job; `dry_run` yok; öğeler
+> sırayla yüklenir; Telegram farklı medya sınıflarını aynı grupta kabul etmez:
+> aynı sınıf öğeler tek grupta birleşir, karışık sınıf video + `.srt` ayrı
+> ardışık mesajlarda gider — yine tek job; `grouped=false`, `result.groups`;
+> altyazının istemcide videoya otomatik bağlanmasını vaat etme). Forum gruplarında önce `tg_list_topics`, sonra
 > `tg_get_messages(topic=ID)`. Otomasyon için webhook'ları REST ile kaydet
 > (`POST /v1/webhooks`); gelen teslimatta `X-TGAI-Signature`'ı **ham gövde** +
 > secret ile HMAC-SHA256 doğrula, geçersizse 401 dön; `delivery_id` ile
@@ -284,26 +411,26 @@ doğrulama; `--fail-first N` ile 3 deneme demosu). curl örnekleri:
 
 ## Dosyalar (yerel yollar)
 
-- `README.md` — kurulum, çalıştırma, mimari, API tablosu (22 yol), yeni
-  bölümler (Arama, Mükerrer ön kontrol, İndirme, Olaylar: Webhook & SSE,
+- `README.md` — kurulum, çalıştırma, mimari, API tablosu (24 yol), yeni
+  bölümler (Arama, Mükerrer ön kontrol, İndirme, İletme (forward), Albüm (albums), Olaylar: Webhook & SSE,
   Yanıt, Medya meta verisi), MCP kurulumu, sorun giderme
 - `docs/AI_KULLANIM.md` — AI ajanı için ayrıntılı rehber (akışlar, hata
   tablosu, örnekler, prompt'lar; §8b yeni akışlar)
-- `docs/openapi.json` — OpenAPI 3.1 şeması (22 yol / 25 işlem; sunucudan
+- `docs/openapi.json` — OpenAPI 3.1 şeması (24 yol / 27 işlem; sunucudan
   alınmış; `securitySchemes`: `ApiKeyAuth`, `BearerAuth`)
 - `tgapi_client.py` — stdlib Python istemcisi + CLI (`health`, `accounts`,
   `upload [--precheck/--reply-to]`, `send [--reply-to]`, `job`, `wait`, `jobs`,
   `cancel`, `retry`, `chats`, `messages`, `topics`, `search`, `precheck`,
-  `download`, `webhook`, `events`; `--json`; çıkış 0/1/2)
-- `mcp_server.py` — MCP stdio JSON-RPC 2.0 sunucusu (12 araç; webhook aracı yok)
+  `download`, `forward`, `album`, `webhook`, `events`; `--json`; çıkış 0/1/2)
+- `mcp_server.py` — MCP stdio JSON-RPC 2.0 sunucusu (14 araç; webhook aracı yok)
 - `examples/curl_examples.sh` — curl örnekleri (güvenli varsayılan; `--download`,
-  `--sse`, `--webhook`, `--send` opt-in; hata zarfları)
+  `--forward`, `--album`, `--sse`, `--webhook`, `--send` opt-in; hata zarfları)
 - `examples/python_client_demo.py` — Python istemci demosu (salt okunur:
   search/medya/precheck/webhook listesi; `--download-small`, `--dry-run-mb`,
   `--send-small`)
 - `examples/webhook_receiver.py` — yerel webhook alıcısı (HMAC doğrulama,
   `--fail-first`, Stremio indeks tetikleme örneği, `--register`, `--self-test`)
-- `examples/mcp_test.py` — MCP stdio duman testi (47 kontrol; 12 araç;
+- `examples/mcp_test.py` — MCP stdio duman testi (62 kontrol; 14 araç;
   `initialize → tools/list → tg_health → topic/arama/precheck okuma → hata/şema`)
 - `.env.example` — tüm ortam değişkenleri (örnek değerler)
 - `config/accounts.example.json` — örnek hesap yapılandırması
@@ -312,6 +439,11 @@ doğrulama; `--fail-first N` ile 3 deneme demosu). curl örnekleri:
 ## Yapmayın
 
 Silme denemesi (Telegram'da veya webhook'ta; webhook'ta `enabled:false` kullan) ·
+`FORWARD_NOT_ALLOWED` sonrası aynı forward'ı tekrar tekrar deneme ·
+`drop_media_captions`'ı `hide_author`'sız kullanma · `me` dışına test forward'ı yapma ·
+`me` dışına test albümü gönderme · albümde 10 öğeyi aşma / `dry_run` bekleme ·
+video + `.srt`'nin tek Telegram medya grubunda birleşmesini bekleme · albüm
+altyazısının istemcide videoya otomatik bağlanacağını garanti sanma ·
 `a` hesabını testte kullanma · `me` dışına test mesajı gönderme (forum
 gruplarına/`topic`'e dahil; arama/precheck/indirme okumaları serbest) · 2 GiB
 üstü dosyayı zorlama · aynı `idempotency_key`'i farklı içerikle kullanma ·

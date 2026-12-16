@@ -2,7 +2,9 @@
 
 Durum makinesi (CONTRACT §4.5):
 - upload: `queued → running → uploading → sending → done` (dry_run'da `sending` yok)
+- album: `queued → running → uploading → sending → done` (öğeler sırayla yüklenir; medya sınıfı başına ardışık gönderim koşuları)
 - send_message: `queued → running → done`
+- forward: `queued → running → done` (tek RPC; `sending` kullanılmaz)
 - hata: `failed`; iptal: `canceled`; restart: `failed` + `SERVER_RESTARTED`.
 
 Hesap başına eşzamanlı job sayısı `TGAPI_MAX_CONCURRENT_JOBS_PER_ACCOUNT` (vars. 1);
@@ -22,19 +24,20 @@ from telethon import errors, utils
 from telethon.tl import types
 
 from . import upload_engine
-from .config import Config
-from .db import Database, default_progress, iso_utc
-from .errors import (
-    ACTIVE_STATUSES,
+from .config.settings import Config
+from .persistence.repositories import JobsRepository, UploadHashesRepository, default_progress
+from .domain.constants import ACTIVE_STATUSES, TERMINAL_STATUSES
+from .domain.errors import (
     CANCELED_ERROR,
     SERVER_RESTARTED_ERROR,
-    TERMINAL_STATUSES,
     ApiError,
     FloodWaitExceeded,
     JobCanceled,
 )
-from .features import fallback_download_filename, sanitize_filename, sha256_file, validate_download_filename
-from .paths import validate_dest_dir, validate_file_path
+from .domain.filenames import fallback_download_filename, sanitize_filename, validate_download_filename
+from .domain.hashing import sha256_file
+from .domain.time import iso_utc
+from .security.paths import validate_dest_dir, validate_file_path
 from .telegram_manager import (
     TelegramManager,
     chat_profile,
@@ -220,19 +223,239 @@ def build_message_result(*, msg: Any, topic: int | None, reply_to_message_id: in
     }
 
 
+# --------------------------------------------------------------------------- album (§19)
+_SUBTITLE_SUFFIXES = frozenset({".srt", ".vtt", ".ass", ".ssa"})
+
+
+def _is_subtitle_name(name: str) -> bool:
+    """`.srt`/`.vtt`/`.ass`/`.ssa` altyazı dosyası mı? (`subtitle` ek alanı için)."""
+    return Path(str(name)).suffix.lower() in _SUBTITLE_SUFFIXES
+
+
+def _message_chat_id(msg: Any) -> int | None:
+    """Mesajın güvenli sayısal chat ID'si; yoksa `peer_id`'den türetilir."""
+    chat_id = getattr(msg, "chat_id", None)
+    if chat_id is not None:
+        return int(chat_id)
+    peer_id = getattr(msg, "peer_id", None)
+    if peer_id is not None:
+        try:
+            return int(utils.get_peer_id(peer_id))
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def build_album_result(
+    *,
+    messages: list[Any],
+    items_meta: list[dict[str, Any]],
+    topic: int | None,
+    reply_to_message_id: int | None,
+    silent: bool,
+    upload_seconds: float,
+    send_seconds: float,
+    flood_waits: int,
+    retries: int,
+) -> dict[str, Any]:
+    """`done` album job'ı için doğrulamalı `result` nesnesini üretir (§19).
+
+    Zorunlu alanlar: `chat_id`, `topic`, `date`, `count`, `message_ids`, `grouped`,
+    `grouped_id`, `reply_to`, `reply_to_message_id`, `silent`, `items`,
+    `verification`. Ek alanlar: öğe başına `media_type`/`subtitle`, üst düzey
+    `upload_seconds`/`send_seconds`/`total_seconds`/`avg_mb_s`/`flood_waits`/`retries`.
+
+    - `items`: öğe sırası `request.items` ile aynıdır; `document` = `document_info`,
+      `verification.size_ok` = uzak belge boyutu == yerel boyut.
+    - `grouped`: `message_ids` en az 2 ise tüm mesajların `grouped_id`'si dolu ve aynı mı.
+    - `grouped_id`: ortak `grouped_id` değeri (yoksa `null`).
+    - `verification.all_size_ok`: tüm öğelerin `size_ok` değeri; `verification.count`: mesaj sayısı.
+    """
+    first = messages[0] if messages else None
+    message_ids = [int(getattr(msg, "id", 0) or 0) for msg in messages]
+    result_items: list[dict[str, Any]] = []
+    for idx, (msg, meta) in enumerate(zip(messages, items_meta)):
+        document = getattr(msg, "document", None)
+        remote_size: int | None = int(getattr(document, "size", 0) or 0) if document is not None else None
+        local_size = int(meta.get("size", 0) or 0)
+        size_ok = bool(remote_size == local_size) if remote_size is not None else False
+        file_name = str(meta.get("file_name") or "")
+        msg_grouped_id = getattr(msg, "grouped_id", None)
+        result_items.append(
+            {
+                "index": idx,
+                "message_id": message_ids[idx],
+                "file_name": file_name,
+                "size": local_size,
+                "sha256": meta.get("sha256"),
+                "media_type": "video" if bool(meta.get("is_video")) else "document",
+                "subtitle": _is_subtitle_name(file_name),
+                "grouped_id": int(msg_grouped_id) if msg_grouped_id is not None else None,
+                "document": document_info(document),
+                "verification": {"size_ok": size_ok, "remote_size": remote_size},
+            }
+        )
+    grouped_ids = [getattr(msg, "grouped_id", None) for msg in messages]
+    common_grouped: int | None = None
+    if grouped_ids and all(g is not None for g in grouped_ids):
+        unique = {int(g) for g in grouped_ids}
+        if len(unique) == 1:
+            common_grouped = next(iter(unique))
+    grouped = bool(len(message_ids) >= 2 and common_grouped is not None)
+    # Ek alan: hangi öğeler Telegram'da aynı medya grubunda (`grouped_id`) oluştu?
+    groups: list[dict[str, Any]] = []
+    for idx, msg in enumerate(messages):
+        gid_raw = getattr(msg, "grouped_id", None)
+        gid = int(gid_raw) if gid_raw is not None else None
+        if groups and gid is not None and groups[-1]["grouped_id"] == gid and groups[-1]["indexes"][-1] == idx - 1:
+            groups[-1]["indexes"].append(idx)
+            groups[-1]["message_ids"].append(message_ids[idx])
+        else:
+            groups.append({"indexes": [idx], "message_ids": [message_ids[idx]], "grouped_id": gid})
+    for group in groups:
+        group["grouped"] = bool(len(group["message_ids"]) >= 2 and group["grouped_id"] is not None)
+    total_bytes = int(sum(int(meta.get("size", 0) or 0) for meta in items_meta))
+    upload_secs = float(upload_seconds)
+    send_secs = float(send_seconds)
+    return {
+        "chat_id": _message_chat_id(first) if first is not None else None,
+        "topic": topic,
+        "date": iso_utc(getattr(first, "date", None)) if first is not None else None,
+        "count": len(message_ids),
+        "message_ids": message_ids,
+        "grouped": grouped,
+        "grouped_id": common_grouped,
+        "reply_to": reply_to_fields(first) if first is not None else None,
+        "reply_to_message_id": int(reply_to_message_id) if reply_to_message_id is not None else None,
+        "silent": bool(silent),
+        "items": result_items,
+        "verification": {
+            "count": len(message_ids),
+            "all_size_ok": bool(result_items) and all(item["verification"]["size_ok"] for item in result_items),
+            "grouped": grouped,
+        },
+        "groups": groups,
+        "upload_seconds": round(upload_secs, 3),
+        "send_seconds": round(send_secs, 3),
+        "total_seconds": round(upload_secs + send_secs, 3),
+        "avg_mb_s": round(total_bytes / 1048576.0 / max(upload_secs, 1e-9), 2) if upload_secs > 0 else 0.0,
+        "flood_waits": int(flood_waits),
+        "retries": int(retries),
+    }
+
+
+# --------------------------------------------------------------------------- forward (§18)
+def _fwd_peer_id(peer: Any) -> int | None:
+    """`Peer*` nesnesini güvenli sayısal peer ID'sine çevirir; yoksa `None`."""
+    if peer is None:
+        return None
+    try:
+        return int(utils.get_peer_id(peer))
+    except Exception:  # noqa: BLE001
+        for attr in ("user_id", "channel_id", "chat_id"):
+            value = getattr(peer, attr, None)
+            if value is not None:
+                try:
+                    return int(value)
+                except (TypeError, ValueError):
+                    return None
+        return None
+
+
+def forwarded_from_summary(message: Any) -> dict[str, Any] | None:
+    """Sonuç mesajının `fwd_from` başlığından güvenli özet; başlık yoksa `None`."""
+    fwd = getattr(message, "fwd_from", None)
+    if fwd is None:
+        return None
+    return {
+        "from_id": _fwd_peer_id(getattr(fwd, "from_id", None)),
+        "from_name": getattr(fwd, "from_name", None),
+        "date": iso_utc(getattr(fwd, "date", None)),
+        "channel_post": getattr(fwd, "channel_post", None),
+        "post_author": getattr(fwd, "post_author", None),
+    }
+
+
+def build_forward_result(
+    *,
+    msg: Any,
+    source_entity: Any,
+    source_message_id: int,
+    source_message_link: str | None,
+    source_topic: int | None,
+    topic: int | None,
+    hide_author: bool,
+    drop_media_captions: bool,
+) -> dict[str, Any]:
+    """`done` forward job'ı için `result` nesnesini üretir (§18).
+
+    `forwarded_from`: `fwd_from` başlığı varsa güvenli özet, yoksa `null`.
+    `verification.author_hidden`: `hide_author=true` ise `fwd_from` yoksa veya
+    `from_id`/`from_name`/`channel_post`/`post_author` alanlarının hiçbiri dolu
+    değilse `true`; aksi halde `false`; `hide_author=false` ise `null`.
+    `verification.caption_dropped`: `drop_media_captions=true` ise sonuç mesajının
+    caption/metni boşsa `true`; aksi halde `null`.
+    """
+    chat_id = getattr(msg, "chat_id", None)
+    if chat_id is None:
+        peer_id = getattr(msg, "peer_id", None)
+        if peer_id is not None:
+            try:
+                chat_id = utils.get_peer_id(peer_id)
+            except Exception:  # noqa: BLE001
+                chat_id = None
+    forwarded_from = forwarded_from_summary(msg)
+    author_hidden: bool | None = None
+    if hide_author:
+        if forwarded_from is None:
+            author_hidden = True
+        else:
+            author_hidden = not any(
+                forwarded_from.get(key) is not None
+                for key in ("from_id", "from_name", "channel_post", "post_author")
+            )
+    caption_dropped: bool | None = None
+    if drop_media_captions:
+        raw_text = getattr(msg, "raw_text", None)
+        if raw_text is None:
+            raw_text = getattr(msg, "message", None)
+        caption_dropped = not bool(str(raw_text or "").strip())
+    return {
+        "message_id": int(getattr(msg, "id", 0) or 0),
+        "chat_id": int(chat_id) if chat_id is not None else None,
+        "topic": topic,
+        "date": iso_utc(getattr(msg, "date", None)),
+        "source": {
+            "chat": chat_profile(source_entity),
+            "message_id": int(source_message_id),
+            "message_link": source_message_link,
+            "topic": source_topic,
+        },
+        "hide_author": bool(hide_author),
+        "drop_media_captions": bool(drop_media_captions),
+        "forwarded_from": forwarded_from,
+        "verification": {
+            "author_hidden": author_hidden,
+            "caption_dropped": caption_dropped,
+        },
+    }
+
+
 class JobWorker:
     """Hesap başına kuyruk + job yürütücü."""
 
     def __init__(
         self,
         config: Config,
-        db: Database,
+        jobs: JobsRepository,
+        upload_hashes: UploadHashesRepository,
         manager: TelegramManager,
         *,
         on_job_terminal: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.config = config
-        self.db = db
+        self.jobs = jobs
+        self.upload_hashes = upload_hashes
         self.manager = manager
         self.on_job_terminal = on_job_terminal
         self._queues: dict[str, asyncio.Queue[str]] = {}
@@ -253,11 +476,11 @@ class JobWorker:
             for index in range(max(1, int(self.config.max_concurrent_jobs_per_account))):
                 task = asyncio.create_task(self._worker_loop(account, index), name=f"tgapi-worker-{account}-{index}")
                 self._tasks.append(task)
-        for job in self.db.list_by_status("queued", ascending=True):
+        for job in self.jobs.list_by_status("queued", ascending=True):
             account = job["account"]
             if account not in self._queues:
                 logger.warning("Kuyruktaki job hesabı config'de yok [job_id=%s account=%s]; failed işaretleniyor.", job["id"], account)
-                self.db.finish_job(
+                self.jobs.finish_job(
                     job["id"],
                     "failed",
                     error={
@@ -294,7 +517,7 @@ class JobWorker:
     # ------------------------------------------------------------------ dış API (main çağırır)
     async def cancel(self, job_id: str) -> dict[str, Any]:
         """Job'ı iptal eder: queued → anında canceled; aktif → bayrak set edilir."""
-        job = self.db.get_job(job_id)
+        job = self.jobs.get_job(job_id)
         if job is None:
             raise ApiError("NOT_FOUND", f"Job bulunamadı: {job_id}", 404)
         if job["status"] in TERMINAL_STATUSES:
@@ -304,22 +527,22 @@ class JobWorker:
                 409,
                 details={"status": job["status"]},
             )
-        if job["status"] == "queued" and self.db.cancel_queued(job_id):
-            updated = self.db.get_job(job_id)
+        if job["status"] == "queued" and self.jobs.cancel_queued(job_id):
+            updated = self.jobs.get_job(job_id)
             if updated is not None:
                 return updated
-        current = self.db.get_job(job_id)
+        current = self.jobs.get_job(job_id)
         if current is None:
             raise ApiError("NOT_FOUND", f"Job bulunamadı: {job_id}", 404)
         if current["status"] in ACTIVE_STATUSES:
             event = self._cancel_events.get(job_id)
             if event is not None:
                 event.set()
-        return self.db.get_job(job_id) or current
+        return self.jobs.get_job(job_id) or current
 
     async def retry(self, job_id: str, idempotency_key: str | None = None) -> tuple[dict[str, Any], bool]:
         """failed/canceled job için aynı istekle yeni job oluşturur: `(job, replayed)`."""
-        source = self.db.get_job(job_id)
+        source = self.jobs.get_job(job_id)
         if source is None:
             raise ApiError("NOT_FOUND", f"Job bulunamadı: {job_id}", 404)
         if source["status"] not in ("failed", "canceled"):
@@ -336,7 +559,7 @@ class JobWorker:
         account = source["account"]
         request = source["request"]
         progress = self._initial_progress(kind, request)
-        job, replayed = self.db.create_or_get_job(
+        job, replayed = self.jobs.create_or_get_job(
             kind=kind,
             account=account,
             request=request,
@@ -346,7 +569,7 @@ class JobWorker:
             progress=progress,
         )
         if job is None:
-            existing = self.db.find_idempotent(account, kind, key)
+            existing = self.jobs.find_idempotent(account, kind, key)
             raise ApiError(
                 "IDEMPOTENCY_CONFLICT",
                 f"'{key}' idempotency anahtarı farklı bir istekle kullanılmış.",
@@ -360,7 +583,7 @@ class JobWorker:
 
     async def wait(self, job_id: str, timeout_seconds: float = 60.0) -> dict[str, Any]:
         """Job terminal olana kadar bekler (en fazla `timeout_seconds`); işi iptal etmez."""
-        job = self.db.get_job(job_id)
+        job = self.jobs.get_job(job_id)
         if job is None:
             raise ApiError("NOT_FOUND", f"Job bulunamadı: {job_id}", 404)
         loop = asyncio.get_running_loop()
@@ -370,24 +593,39 @@ class JobWorker:
                 return {"job": job, "timed_out": False}
             remaining = deadline - loop.time()
             if remaining <= 0:
-                latest = self.db.get_job(job_id) or job
+                latest = self.jobs.get_job(job_id) or job
                 return {"job": latest, "timed_out": latest["status"] not in TERMINAL_STATUSES}
             await asyncio.sleep(min(0.1, remaining))
-            job = self.db.get_job(job_id) or job
+            job = self.jobs.get_job(job_id) or job
 
     # ------------------------------------------------------------------ iç yardımcılar
     def _initial_progress(self, kind: str, request: dict[str, Any]) -> dict[str, Any]:
-        """Retry/yeni job için başlangıç progress'i (upload'da dosya boyutu biliniyorsa doldurulur)."""
-        if kind != "upload":
-            return default_progress()
-        try:
-            path = validate_file_path(str(request.get("file_path", "")), self.config.allowed_roots)
-            size = path.stat().st_size
-            part_size = int(request.get("part_size_kb", 512)) * 1024
-            parts = (size + part_size - 1) // part_size
-            return default_progress(size, parts)
-        except (ApiError, OSError, ValueError):
-            return default_progress()
+        """Retry/yeni job için başlangıç progress'i (upload/album'da boyut biliniyorsa doldurulur)."""
+        if kind == "upload":
+            try:
+                path = validate_file_path(str(request.get("file_path", "")), self.config.allowed_roots)
+                size = path.stat().st_size
+                part_size = int(request.get("part_size_kb", 512)) * 1024
+                parts = (size + part_size - 1) // part_size
+                return default_progress(size, parts)
+            except (ApiError, OSError, ValueError):
+                return default_progress()
+        if kind == "album":
+            try:
+                part_size = int(request.get("part_size_kb", 512)) * 1024
+                total_bytes = 0
+                total_parts = 0
+                for item in request.get("items") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    path = validate_file_path(str(item.get("file_path", "")), self.config.allowed_roots)
+                    size = path.stat().st_size
+                    total_bytes += size
+                    total_parts += (size + part_size - 1) // part_size
+                return default_progress(total_bytes, total_parts)
+            except (ApiError, OSError, ValueError, TypeError):
+                return default_progress()
+        return default_progress()
 
     async def _worker_loop(self, account: str, index: int) -> None:
         """Hesap kuyruğundan job alıp sırayla yürüten işçi döngüsü."""
@@ -395,7 +633,7 @@ class JobWorker:
         while True:
             job_id = await queue.get()
             try:
-                job = self.db.get_job(job_id)
+                job = self.jobs.get_job(job_id)
                 if job is None or job["status"] != "queued":
                     continue
                 await self._run_job(job_id)
@@ -408,12 +646,12 @@ class JobWorker:
 
     async def _run_job(self, job_id: str) -> None:
         """Tek job'ı durum makinesine göre yürütür ve terminal duruma yazar."""
-        job = self.db.get_job(job_id)
+        job = self.jobs.get_job(job_id)
         if job is None or job["status"] != "queued":
             return
-        if not self.db.try_start_job(job_id):
+        if not self.jobs.try_start_job(job_id):
             return
-        job = self.db.get_job(job_id) or job
+        job = self.jobs.get_job(job_id) or job
         cancel_event = asyncio.Event()
         self._cancel_events[job_id] = cancel_event
         started = time.perf_counter()
@@ -431,10 +669,14 @@ class JobWorker:
         try:
             if job["kind"] == "upload":
                 await self._run_upload(job, cancel_event, run_progress)
+            elif job["kind"] == "album":
+                await self._run_album(job, cancel_event, run_progress)
             elif job["kind"] == "send_message":
                 await self._run_send_message(job, cancel_event)
             elif job["kind"] == "download":
                 await self._run_download(job, cancel_event, run_progress)
+            elif job["kind"] == "forward":
+                await self._run_forward(job, cancel_event)
             else:
                 raise ApiError("INTERNAL", f"Bilinmeyen job türü: {job['kind']!r}", 500)
             logger.info("Job tamamlandı [job_id=%s kind=%s süre=%.2fs]", job_id, job["kind"], time.perf_counter() - started)
@@ -442,18 +684,18 @@ class JobWorker:
             # Sunucu kapanışı / task iptali: yarıda kalan iş failed + SERVER_RESTARTED.
             notify_terminal = False
             logger.warning("Job iptal edildi (kapanış) [job_id=%s]; SERVER_RESTARTED işaretleniyor.", job_id)
-            self.db.finish_job(job_id, "failed", error=SERVER_RESTARTED_ERROR, progress=_final_progress())
+            self.jobs.finish_job(job_id, "failed", error=SERVER_RESTARTED_ERROR, progress=_final_progress())
             raise
         except JobCanceled:
             logger.info("Job kullanıcı tarafından iptal edildi [job_id=%s]", job_id)
-            self.db.finish_job(job_id, "canceled", error=CANCELED_ERROR, progress=_final_progress())
+            self.jobs.finish_job(job_id, "canceled", error=CANCELED_ERROR, progress=_final_progress())
         except FloodWaitExceeded as exc:
             message = (
                 f"Telegram flood beklemesi {exc.seconds} sn; TGAPI_MAX_FLOOD_WAIT_S="
                 f"{self.config.max_flood_wait_s} sn sınırını aştı. Daha sonra 'retry' ile deneyin."
             )
             logger.warning("Job flood nedeniyle başarısız [job_id=%s seconds=%s]", job_id, exc.seconds)
-            self.db.finish_job(
+            self.jobs.finish_job(
                 job_id,
                 "failed",
                 error={"code": "FLOOD_WAIT", "message": message, "retryable": True},
@@ -461,7 +703,7 @@ class JobWorker:
             )
         except ApiError as exc:
             logger.warning("Job başarısız [job_id=%s code=%s]: %s", job_id, exc.code, exc.message)
-            self.db.finish_job(
+            self.jobs.finish_job(
                 job_id,
                 "failed",
                 error={"code": exc.code, "message": exc.message, "retryable": bool(exc.retryable)},
@@ -469,7 +711,7 @@ class JobWorker:
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("Job beklenmedik hata [job_id=%s]", job_id)
-            self.db.finish_job(
+            self.jobs.finish_job(
                 job_id,
                 "failed",
                 error={
@@ -483,7 +725,7 @@ class JobWorker:
             self._cancel_events.pop(job_id, None)
             if notify_terminal and self.on_job_terminal is not None:
                 try:
-                    final_job = self.db.get_job(job_id)
+                    final_job = self.jobs.get_job(job_id)
                     if final_job is not None and final_job["status"] in TERMINAL_STATUSES:
                         self.on_job_terminal(final_job)
                 except Exception:  # noqa: BLE001 - webhook tetikleme job sonucunu bozmasın
@@ -523,7 +765,7 @@ class JobWorker:
 
         initial = default_progress(size, part_count)
         run_progress["last"] = initial
-        self.db.update_progress(job_id, initial)
+        self.jobs.update_progress(job_id, initial)
         client = await self.manager.get_client(account)
 
         # Video attribute + kapak hazırlığı (as=video ise ffprobe zorunlu → erken hata).
@@ -539,7 +781,7 @@ class JobWorker:
                 job_id=job_id,
             )
         try:
-            self.db.set_status(job_id, "uploading")
+            self.jobs.set_status(job_id, "uploading")
             last_write = {"t": 0.0}
 
             def on_progress(snapshot: dict[str, Any]) -> None:
@@ -548,7 +790,7 @@ class JobWorker:
                 now = time.perf_counter()
                 if now - last_write["t"] >= 0.4 or snapshot.get("bytes_done", 0) >= size:
                     last_write["t"] = now
-                    self.db.update_progress(job_id, snap)
+                    self.jobs.update_progress(job_id, snap)
 
             outcome = await upload_engine.parallel_upload(
                 client,
@@ -587,7 +829,7 @@ class JobWorker:
                     "flood_waits": int(outcome.flood_waits),
                     "retries": int(outcome.retries),
                 }
-                self.db.finish_job(job_id, "done", result=result, progress=final_progress)
+                self.jobs.finish_job(job_id, "done", result=result, progress=final_progress)
                 return
 
             entity = await self.manager.resolve_entity(account, target)
@@ -598,7 +840,7 @@ class JobWorker:
             if reply_to_id is not None:
                 # Geçersiz yanıt hedefi mesaj göndermeden failed olsun (§12).
                 await self.manager.ensure_message_exists(account, entity, reply_to_id)
-            self.db.set_status(job_id, "sending")
+            self.jobs.set_status(job_id, "sending")
             send_started = time.perf_counter()
             assert media is not None
             msg = await self.manager.send_upload(
@@ -627,7 +869,7 @@ class JobWorker:
                 reply_to_message_id=reply_to_id,
             )
             try:
-                self.db.add_upload_hash(
+                self.upload_hashes.add_upload_hash(
                     sha256=file_sha,
                     account=account,
                     target=str(target),
@@ -640,10 +882,230 @@ class JobWorker:
                 )
             except Exception:  # noqa: BLE001 - defter hatası tamamlanan job'ı bozmasın
                 logger.exception("Upload hash deftere yazılamadı [job_id=%s]", job_id)
-            self.db.finish_job(job_id, "done", result=result, progress=final_progress)
+            self.jobs.finish_job(job_id, "done", result=result, progress=final_progress)
         finally:
             if media is not None:
                 media.cleanup()
+
+    # ------------------------------------------------------------------ album (§19)
+    async def _run_album(
+        self, job: dict[str, Any], cancel_event: asyncio.Event, run_progress: dict[str, Any]
+    ) -> None:
+        """Albüm job'ı: doğrula → medya hazırla → öğeleri sırayla yükle → gönderim → done.
+
+        Durum makinesi: `queued → running → uploading → sending → done/failed/canceled`.
+        Öğeler `items` sırasıyla §5 upload motoruyla (`parallel_upload`) yüklenir;
+        progress toplam bayt/parça üzerinden toplanır. Tümü yüklendikten sonra hedef
+        çözülür, `reply_to_message_id` doğrulanır (`MESSAGE_NOT_FOUND`) ve öğeler
+        `media_class` (`video` | `document`) sınıfına göre ardışık koşulara ayrılıp her
+        koşu ayrı `messages.sendMultiMedia` çağrısıyla gönderilir (§19.1): aynı medya
+        sınıfı tek grupta birleşir, karışık sınıf ayrı ardışık koşulara bölünür. `cancel_event`
+        öğeler arasında, parça döngüsünde, gönderim öncesinde ve her koşunun başında
+        kontrol edilir; öğe yüklemesi sırasında/ilk koşudan önce iptalde mesaj gönderilmez,
+        job `canceled` olur. Birden fazla koşulu albümde önceki koşuların mesajları
+        gönderildikten sonra iptal/hatada o mesajlar geri alınamaz (Telegram'da silme
+        yoktur); job failed sonrası retry tüm öğeleri yeniden yükleyip gönderir (çift
+        mesaj riski). Hatalar mevcut upload kodlarıyla
+        eşlenir (`UPLOAD_FAILED` 502 retryable, `FLOOD_WAIT`, `FILE_NOT_FOUND`,
+        `PATH_NOT_ALLOWED`, `FILE_TOO_LARGE`, `VIDEO_METADATA_FAILED`, `TARGET_INVALID`,
+        `MESSAGE_NOT_FOUND`, `SERVER_RESTARTED`).
+        """
+        job_id = str(job["id"])
+        account = str(job["account"])
+        req = job["request"]
+        items = list(req.get("items") or [])
+        if not items:
+            raise ApiError("VALIDATION_ERROR", "Albüm öğeleri boş.", 422, details={"field": "items"})
+        topic = int(req["topic"]) if req.get("topic") is not None else None
+        target = str(req.get("target") or "")
+        reply_to_message_id = req.get("reply_to_message_id")
+        reply_to_id = int(reply_to_message_id) if reply_to_message_id is not None else None
+        silent = bool(req.get("silent", False))
+        part_size_kb = int(req.get("part_size_kb", 512))
+        concurrency = int(req.get("concurrency", self.config.default_concurrency))
+
+        # Dosyalar yeniden doğrulanır (job oluşturulduktan sonra silinmiş/taşınmış olabilir).
+        paths = [validate_file_path(str(item.get("file_path", "")), self.config.allowed_roots) for item in items]
+        sizes = [path.stat().st_size for path in paths]
+        part_size = part_size_kb * 1024
+        part_counts = [(size + part_size - 1) // part_size for size in sizes]
+        total_bytes = int(sum(sizes))
+        total_parts = int(sum(part_counts))
+
+        profile = await self.manager.profile(account)
+        max_parts = int(profile["max_parts"])
+        for idx, part_count in enumerate(part_counts):
+            if part_count > max_parts:
+                raise ApiError(
+                    "FILE_TOO_LARGE",
+                    f"Dosya çok büyük: items[{idx}] {part_count} parça > {max_parts} parça sınırı "
+                    f"({account} hesabı, {'premium' if profile['premium'] else 'non-premium'}).",
+                    400,
+                    retryable=False,
+                    details={
+                        "index": idx,
+                        "file": paths[idx].name,
+                        "part_count": part_count,
+                        "max_parts": max_parts,
+                        "part_size_kb": part_size_kb,
+                    },
+                )
+
+        initial = default_progress(total_bytes, total_parts)
+        run_progress["last"] = initial
+        self.jobs.update_progress(job_id, initial)
+        client = await self.manager.get_client(account)
+        shas = [await asyncio.to_thread(sha256_file, path) for path in paths]
+
+        plans: list[upload_engine.MediaPlan] = []
+        try:
+            # Video attribute + kapak hazırlığı (as=video ise ffprobe zorunlu → erken hata).
+            for idx, (item, path) in enumerate(zip(items, paths)):
+                plans.append(
+                    upload_engine.prepare_media(
+                        path,
+                        as_mode=str(item.get("as", "auto")),
+                        thumbnail_mode=str(item.get("thumbnail", "auto")),
+                        supports_streaming=bool(item.get("supports_streaming", True)),
+                        allowed_roots=self.config.allowed_roots,
+                        tmp_dir=self.config.tmp_dir,
+                        job_id=f"{job_id}_{idx}",
+                    )
+                )
+            self.jobs.set_status(job_id, "uploading")
+            last_write = {"t": 0.0}
+            upload_started = time.perf_counter()
+            bytes_before = 0
+            parts_before = 0
+            flood_total = 0
+            retry_total = 0
+            outcomes: list[upload_engine.UploadOutcome] = []
+
+            for idx, path in enumerate(paths):
+                if cancel_event.is_set():
+                    raise JobCanceled()
+
+                def on_progress(
+                    snapshot: dict[str, Any],
+                    *,
+                    bytes_before: int = bytes_before,
+                    parts_before: int = parts_before,
+                    flood_base: int = flood_total,
+                    retry_base: int = retry_total,
+                ) -> None:
+                    done = bytes_before + int(snapshot.get("bytes_done", 0) or 0)
+                    now = time.perf_counter()
+                    elapsed = max(now - upload_started, 1e-9)
+                    snap = {
+                        "bytes_done": int(done),
+                        "bytes_total": total_bytes,
+                        "percent": round(done * 100.0 / total_bytes, 2) if total_bytes > 0 else 0.0,
+                        "speed_mb_s": round(done / 1048576.0 / elapsed, 2),
+                        "parts_done": int(parts_before + int(snapshot.get("parts_done", 0) or 0)),
+                        "parts_total": total_parts,
+                        "in_flight": int(snapshot.get("in_flight", 0) or 0),
+                        "elapsed_s": round(elapsed, 2),
+                        "flood_waits": int(flood_base + int(snapshot.get("flood_waits", 0) or 0)),
+                        "retries": int(retry_base + int(snapshot.get("retries", 0) or 0)),
+                    }
+                    run_progress["last"] = snap
+                    write_now = time.perf_counter()
+                    if write_now - last_write["t"] >= 0.4 or done >= total_bytes:
+                        last_write["t"] = write_now
+                        self.jobs.update_progress(job_id, snap)
+
+                outcome = await upload_engine.parallel_upload(
+                    client,
+                    path,
+                    concurrency=concurrency,
+                    part_size_kb=part_size_kb,
+                    dry_run=False,
+                    cancel_event=cancel_event,
+                    progress_cb=on_progress,
+                    max_parts=max_parts,
+                    max_flood_wait_s=self.config.max_flood_wait_s,
+                )
+                outcomes.append(outcome)
+                bytes_before += int(sizes[idx])
+                parts_before += int(part_counts[idx])
+                flood_total += int(outcome.flood_waits)
+                retry_total += int(outcome.retries)
+                if cancel_event.is_set():
+                    raise JobCanceled()
+
+            upload_seconds_total = sum(float(outcome.upload_seconds) for outcome in outcomes)
+            upload_progress = {
+                "bytes_done": total_bytes,
+                "bytes_total": total_bytes,
+                "percent": 100.0,
+                "speed_mb_s": round(total_bytes / 1048576.0 / max(upload_seconds_total, 1e-9), 2),
+                "parts_done": total_parts,
+                "parts_total": total_parts,
+                "in_flight": 0,
+                "elapsed_s": round(time.perf_counter() - upload_started, 2),
+                "flood_waits": int(flood_total),
+                "retries": int(retry_total),
+            }
+            run_progress["last"] = upload_progress
+            self.jobs.update_progress(job_id, upload_progress)
+
+            entity = await self.manager.resolve_entity(account, target)
+            if cancel_event.is_set():
+                raise JobCanceled()
+            if reply_to_id is not None:
+                # Geçersiz yanıt hedefi albüm gönderilmeden failed olsun (§12/§19).
+                await self.manager.ensure_message_exists(account, entity, reply_to_id)
+            if cancel_event.is_set():
+                raise JobCanceled()
+            self.jobs.set_status(job_id, "sending")
+            send_started = time.perf_counter()
+            album_specs = [
+                {
+                    "input_file": outcomes[i].input_file,
+                    "caption": str(items[i].get("caption", "") or ""),
+                    "parse_mode": items[i].get("parse_mode"),
+                    "attributes": plans[i].attributes,
+                    "thumb": plans[i].thumb,
+                    "supports_streaming": bool(items[i].get("supports_streaming", True)),
+                    "force_document": not plans[i].is_video,
+                    "media_class": "video" if plans[i].is_video else "document",
+                }
+                for i in range(len(items))
+            ]
+            messages = await self.manager.send_album(
+                account,
+                entity,
+                album_specs,
+                topic=topic,
+                reply_to_message_id=reply_to_id,
+                silent=silent,
+                cancel_event=cancel_event,
+            )
+            send_seconds = time.perf_counter() - send_started
+            items_meta = [
+                {
+                    "file_name": paths[i].name,
+                    "size": int(sizes[i]),
+                    "sha256": shas[i],
+                    "is_video": bool(plans[i].is_video),
+                }
+                for i in range(len(items))
+            ]
+            result = build_album_result(
+                messages=messages,
+                items_meta=items_meta,
+                topic=topic,
+                reply_to_message_id=reply_to_id,
+                silent=silent,
+                upload_seconds=upload_seconds_total,
+                send_seconds=send_seconds,
+                flood_waits=flood_total,
+                retries=retry_total,
+            )
+            self.jobs.finish_job(job_id, "done", result=result, progress=upload_progress)
+        finally:
+            for plan in plans:
+                plan.cleanup()
 
     async def _run_send_message(self, job: dict[str, Any], cancel_event: asyncio.Event) -> None:
         """Metin mesajı job'ı: running → (hedef çözümle) → send_message → done."""
@@ -668,7 +1130,68 @@ class JobWorker:
             cancel_event=cancel_event,
         )
         topic = int(req["topic"]) if req.get("topic") is not None else None
-        self.db.finish_job(job_id, "done", result=build_message_result(msg=msg, topic=topic, reply_to_message_id=reply_to_id))
+        self.jobs.finish_job(job_id, "done", result=build_message_result(msg=msg, topic=topic, reply_to_message_id=reply_to_id))
+
+    # ------------------------------------------------------------------ forward (§18)
+    async def _run_forward(self, job: dict[str, Any], cancel_event: asyncio.Event) -> None:
+        """İletme job'ı: kaynağı doğrula → hedefi çöz → `forward_messages` → done.
+
+        Tek RPC; `sending` durumu kullanılmaz. Hatalar:
+        - Kaynak/hedef mesaj yoksa `MESSAGE_NOT_FOUND` (404, retryable=False).
+        - Kaynak `chat` veya `target` çözülemezse `resolve_entity` → `TARGET_INVALID`
+          (400, retryable=False); hedef eager çözümü istek katmanında yapıldığı için
+          normalde burada yalnızca kaynak sohbet için görülür.
+        - Flood/slow-mode → `FLOOD_WAIT` (429, retryable=True, `_run_telegram` politikası).
+        - `ChatForwardsRestrictedError` → `FORWARD_NOT_ALLOWED` (403, retryable=False).
+        - Kaynak `get_message` + `forward_messages` RPC/bağlantı hataları → `FORWARD_FAILED`
+          (502, retryable=True; kaynak çağrısı `error_code="FORWARD_FAILED"` geçirir).
+        - Bilinmeyen/yetkisiz hesap → `ACCOUNT_UNKNOWN` (404) / `ACCOUNT_NOT_AUTHORIZED` (409).
+        - `cancel_event` set edilirse `JobCanceled`.
+        """
+        job_id = str(job["id"])
+        account = str(job["account"])
+        req = job["request"]
+        chat_raw = str(req.get("chat") or "")
+        message_id = int(req.get("message_id") or 0)
+        target = str(req.get("target") or "")
+        topic = int(req["topic"]) if req.get("topic") is not None else None
+        source_topic = int(req["source_topic"]) if req.get("source_topic") is not None else None
+        source_link = req.get("message_link")
+        hide_author = bool(req.get("hide_author", False))
+        drop_media_captions = bool(req.get("drop_media_captions", False))
+
+        if cancel_event.is_set():
+            raise JobCanceled()
+        source_entity, source_message = await self.manager.get_message(
+            account, chat_raw, message_id, error_code="FORWARD_FAILED"
+        )
+        actual_source_id = int(getattr(source_message, "id", message_id) or message_id)
+        if cancel_event.is_set():
+            raise JobCanceled()
+        entity = await self.manager.resolve_entity(account, target)
+        if cancel_event.is_set():
+            raise JobCanceled()
+        msg = await self.manager.forward_messages(
+            account,
+            entity,
+            actual_source_id,
+            from_peer=source_entity,
+            topic=topic,
+            hide_author=hide_author,
+            drop_media_captions=drop_media_captions,
+            cancel_event=cancel_event,
+        )
+        result = build_forward_result(
+            msg=msg,
+            source_entity=source_entity,
+            source_message_id=actual_source_id,
+            source_message_link=source_link,
+            source_topic=source_topic,
+            topic=topic,
+            hide_author=hide_author,
+            drop_media_captions=drop_media_captions,
+        )
+        self.jobs.finish_job(job_id, "done", result=result)
 
     # ------------------------------------------------------------------ download (§15)
     def _download_filename(self, requested: Any, info: dict[str, Any], chat_id: int | None, message_id: int) -> str:
@@ -729,9 +1252,9 @@ class JobWorker:
 
         initial = default_progress(expected_size or 0, 0)
         run_progress["last"] = initial
-        self.db.update_progress(job_id, initial)
+        self.jobs.update_progress(job_id, initial)
         client = await self.manager.get_client(account)
-        self.db.set_status(job_id, "downloading")
+        self.jobs.set_status(job_id, "downloading")
 
         flood_waits = 0
         retries = 0
@@ -769,7 +1292,7 @@ class JobWorker:
                                     written, expected_size, attempt_started, flood_waits, retries
                                 )
                                 run_progress["last"] = progress
-                                self.db.update_progress(job_id, progress)
+                                self.jobs.update_progress(job_id, progress)
                         handle.flush()
                         try:
                             os.fsync(handle.fileno())
@@ -873,7 +1396,7 @@ class JobWorker:
                     "sha256": sha256_hex,
                 },
             }
-            self.db.finish_job(job_id, "done", result=result, progress=final_progress)
+            self.jobs.finish_job(job_id, "done", result=result, progress=final_progress)
         finally:
             if not moved:
                 try:

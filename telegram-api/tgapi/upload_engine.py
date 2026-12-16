@@ -33,8 +33,8 @@ from telethon.crypto import aes as _aes
 from telethon.tl.functions.upload import SaveBigFilePartRequest, SaveFilePartRequest
 from telethon.tl.types import DocumentAttributeVideo, InputFile, InputFileBig
 
-from . import paths as path_utils
-from .errors import ApiError, FloodWaitExceeded, JobCanceled
+from .domain.errors import ApiError, FloodWaitExceeded, JobCanceled
+from .security import paths as path_utils
 
 logger = logging.getLogger("tgapi.engine")
 

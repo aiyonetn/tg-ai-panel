@@ -113,7 +113,7 @@
 | Sonek | Aynı hedefe ikinci indirme → `small_qa0216 (1).bin` (`ad (1).ext`); ilk dosya byte-byte korunur; ikinci sha256 aynı; `result.file_name` sonekli ad; dizinde iki dosya | ✅ (`job_c4226870e5d8`) |
 | `NO_MEDIA` / bulunamadı | Metin mesajı (`me` en yeni salt metin; 483) → 202 job → failed `NO_MEDIA` (`retryable=false`, `result=null`); `message_id=999999999` → failed `MESSAGE_NOT_FOUND`; iki job da dosya bırakmaz | ✅ (`job_17f2d71b44b4`, `job_a62710f57a2f`) |
 | Idempotency | Aynı anahtar + aynı gövde → 200 replay, aynı job id, `X-Idempotent-Replay: true`, `kind=download`; aynı anahtar + farklı `filename` → 409 `IDEMPOTENCY_CONFLICT`; tek dosya | ✅ (`job_ceb01b72d674`) |
-| `message_link` büyük | `https://t.me/c/1234567001/256` → 202 → `downloading` sırasında `.part` gözlendi → cancel → `canceled`, `CANCELED`, `result=null`; `.part` temizlendi, `temp_S07E14.mp4` oluşmadı, `dest` altında dosya kalmadı | ✅ (`job_96816b04aff9`; 130 MB tamamlanmadı, `/tmp` temiz) |
+| `message_link` büyük | `https://t.me/c/3930719892/256` → 202 → `downloading` sırasında `.part` gözlendi → cancel → `canceled`, `CANCELED`, `result=null`; `.part` temizlendi, `temp_S07E14.mp4` oluşmadı, `dest` altında dosya kalmadı | ✅ (`job_96816b04aff9`; 130 MB tamamlanmadı, `/tmp` temiz) |
 | Doğrulama / auth | Kaynak yok / chat-only / msgid-only / ikisi birlikte → 422 `VALIDATION_ERROR`; `https://example.com/x` ve `not-a-link` → 400 `LINK_INVALID`; `dest_dir=/etc/...` → 403 `PATH_NOT_ALLOWED`; `dest_dir` dosya → 400 `DEST_INVALID`; `filename` `../x.bin` / `a/b.bin` → 422; anahtarsız → 401 | ✅ |
 | `kind=download` | `GET /v1/jobs?kind=download` yalnız download; `&status=done` yalnız done download; ilk indirme job'ı listede; `result.path` eşleşir | ✅ |
 
@@ -200,7 +200,7 @@
 - **`job.failed` olayı:** Geçersiz reply job'ı (`MESSAGE_NOT_FOUND`) ile doğrulandı; `NO_MEDIA`/`DOWNLOAD_FAILED`/`FLOOD_WAIT` gibi diğer failed türleriyle ayrıca denenmedi.
 - **`precheck:true` + farklı dosya (non-dry):** Mesaj bütçesi nedeniyle canlı gönderim yapılmadı; `precheck` endpoint `exists=false` + `precheck:true`+`dry_run` 202 + `precheck:true` eşleşmede 409 yolları doğrulandı.
 - **Non-video upload sonucu (`duration/width/height=null`):** Yeni `.bin` upload gönderilmedi; `me`'deki mevcut `.bin` ve video-document mesajlarında null + video upload sonucu doğrulandı.
-- **Büyük indirme:** 130 MB `https://t.me/c/1234567001/256` tamamlanmadı; `downloading` sırasında cancel → `.part` temizliği + hedef dosya oluşmaması doğrulandı; `/tmp`'de büyük dosya bırakılmadı. Küçük medya ile pozitif `message_link` indirmesi ayrıca test edilmedi (`chat+message_id` pozitif indirme + link cancel + `LINK_INVALID`/`NO_MEDIA` kapsandı).
+- **Büyük indirme:** 130 MB `https://t.me/c/3930719892/256` tamamlanmadı; `downloading` sırasında cancel → `.part` temizliği + hedef dosya oluşmaması doğrulandı; `/tmp`'de büyük dosya bırakılmadı. Küçük medya ile pozitif `message_link` indirmesi ayrıca test edilmedi (`chat+message_id` pozitif indirme + link cancel + `LINK_INVALID`/`NO_MEDIA` kapsandı).
 - **SSE:** `: ping` (~10 sn) kısa akışlarda gözlenmedi; `timeout` olayı 64 MiB dry-run'da gözlendi; `end` 16 MiB hızlı job'da gözlendi. `timeout_seconds` üst sınırı 300/1 doğrulandı.
 - **Eski gönderim testleri:** `tests/test_api_uploads.py` / `tests/test_api_media.py` tam koşulmadı (çok mesaj gönderiyor; task kuralı). Regresyon non-send set + yeni testler + `test_api_events.py` dry-run/başarısız job'larıdır. `test_api_resilience.py::test_restart_persistence` bilinen skip (sunucu durdurma yasak).
 - **Webhook kayıtları:** `DELETE` ucu yok; bu batch'te oluşan 58 kayıt (backend + QA koşuları) disabled bırakıldı, silinmedi. QA koşularında her webhook testi kendi kaydını oluşturup teardown'da `PATCH enabled:false` yapar; `test_webhooks_cleanup_all_created_disabled` bunu doğrular.
@@ -217,7 +217,7 @@
 
 ### Yeniden üretim
 ```bash
-cd ~/tg-ai-panel/telegram-api
+cd /home/claudecodexsever/Projeler/3/telegram-api
 # yalnız yeni feature testleri (me'de 483/484 varsa yeniden kullanılır; yoksa 2 küçük mesaj gönderir):
 TGAPI_QA_TOKEN=feat1216 .venv/bin/python -m pytest tests/test_api_features.py tests/test_api_events.py -q -rs
 # final regresyon + feature seti (gönderim yapan eski uploads/media testleri hariç):

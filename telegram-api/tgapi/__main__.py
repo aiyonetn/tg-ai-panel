@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uvicorn
 
-from .config import load_config
+from .config.settings import load_config
 
 
 def main() -> None:

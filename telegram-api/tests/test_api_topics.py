@@ -1,14 +1,14 @@
 """Canlı API: forum topic (konu) uçları — tamamen salt okunur (CONTRACT §10).
 
 Kapsam:
-- `GET /v1/chats/{chat}/topics`: Regular Show (`-1001234567001`) 9 öğe / `count=8`,
-  Adventure Time (`-1001234567003`) 13 öğe / `count=12`; `q` araması, `limit`,
+- `GET /v1/chats/{chat}/topics`: Regular Show (`-1003930719892`) 9 öğe / `count=8`,
+  Adventure Time (`-1004499591562`) 13 öğe / `count=12`; `q` araması, `limit`,
   doğrulama, hesap hatası.
 - `GET /v1/chats/{chat}/topics/{topic_id}`: 180 (`"🎬 Sezon 07"`, `top_message=256`),
   154 (`"🎬 Sezon 06"`, `top_message=255`), 404 `TOPIC_NOT_FOUND`, 422 doğrulama.
 - `GET /v1/messages?...&topic=`: `topic=154` → [255, 254, 179]; `topic=180` →
   [256, 216, 215]; `topic=2` → [247, 13, 12]; `topic` yok → eski normal liste.
-- Forum olmayan sohbet (`-1001234567002`) ve `me` → 400 `NOT_A_FORUM`; bilinmeyen
+- Forum olmayan sohbet (`-1004394009245`) ve `me` → 400 `NOT_A_FORUM`; bilinmeyen
   sohbet → 400/404 zarfı; anahtarsız → 401; `account=yok` → 404 `ACCOUNT_UNKNOWN`.
 - OpenAPI: 14 path, 5 yeni şema, `/v1/messages` `topic` parametresi.
 - Regresyon: health (`name="TG AI Panel"`), chats, `messages?chat=me`, openapi, auth 401.
@@ -28,9 +28,9 @@ from qa_helpers import assert_error, assert_ok
 
 pytestmark = [pytest.mark.integration]
 
-RS_CHAT = "-1001234567001"       # Regular Show (forum)
-AT_CHAT = "-1001234567003"       # Adventure Time (forum)
-NON_FORUM_CHAT = "-1001234567002"  # forum olmayan sohbet
+RS_CHAT = "-1003930719892"       # Regular Show (forum)
+AT_CHAT = "-1004499591562"       # Adventure Time (forum)
+NON_FORUM_CHAT = "-1004394009245"  # forum olmayan sohbet
 UNKNOWN_CHAT = "-1009999999999"
 UNKNOWN_USERNAME = "@yok_boyle_kullanici_xyz"
 
@@ -617,7 +617,7 @@ def test_topics_read_only_method_not_allowed(api, method, path):
 
 
 # ===========================================================================
-# 5) OPENAPI: 22 PATH / 25 İŞLEM, YENİ ŞEMALAR, `/v1/messages` `topic` PARAMETRESİ
+# 5) OPENAPI: 24 PATH / 27 İŞLEM, YENİ ŞEMALAR, `/v1/messages` `topic` PARAMETRESİ
 # ===========================================================================
 OLD_PATHS = {
     "/v1/health",
@@ -636,12 +636,15 @@ OLD_PATHS = {
 TOPIC_LIST_PATH = "/v1/chats/{chat}/topics"
 TOPIC_DETAIL_PATH = "/v1/chats/{chat}/topics/{topic_id}"
 TOPIC_PATHS = (TOPIC_LIST_PATH, TOPIC_DETAIL_PATH)
-# CONTRACT §11–§16 (feature eki): 8 yeni path; toplam 12 eski + 2 topic + 8 feature = 22 path.
-# İşlem sayısı: eski 13 (messages GET+POST) + topic 2 + feature 10 = 25.
+# CONTRACT §11–§16 (feature eki): 8 yeni path; §18 (forward) 1 yeni path; §19 (albums) 1 yeni path.
+# Toplam: 12 eski + 2 topic + 8 feature + 1 forward + 1 albums = 24 path.
+# İşlem sayısı: eski 13 (messages GET+POST) + topic 2 + feature 10 + forward 1 + album 1 = 27.
 FEATURE_PATHS = {
     "/v1/search",
     "/v1/uploads/precheck",
     "/v1/downloads",
+    "/v1/forward",
+    "/v1/albums",
     "/v1/webhooks",
     "/v1/webhooks/{webhook_id}",
     "/v1/webhooks/{webhook_id}/test",
@@ -652,14 +655,16 @@ FEATURE_METHODS = {
     "/v1/search": {"get"},
     "/v1/uploads/precheck": {"post"},
     "/v1/downloads": {"post"},
+    "/v1/forward": {"post"},
+    "/v1/albums": {"post"},
     "/v1/webhooks": {"get", "post"},
     "/v1/webhooks/{webhook_id}": {"get", "patch"},
     "/v1/webhooks/{webhook_id}/test": {"post"},
     "/v1/webhooks/{webhook_id}/deliveries": {"get"},
     "/v1/jobs/{job_id}/events": {"get"},
 }
-TOTAL_PATHS = 22
-TOTAL_OPERATIONS = 25
+TOTAL_PATHS = 24
+TOTAL_OPERATIONS = 27
 
 
 def _openapi_doc(http) -> dict:
@@ -670,20 +675,20 @@ def _openapi_doc(http) -> dict:
     return doc
 
 
-def test_openapi_has_22_paths_with_topic_and_feature_paths(http):
-    """CONTRACT §10 + §11–§16: toplam 22 path / 25 işlem; eski 12 + topic 2 + feature 8 path korunur."""
+def test_openapi_has_24_paths_with_topic_and_feature_paths(http):
+    """CONTRACT §10 + §11–§16 + §18–§19: toplam 24 path / 27 işlem; eski 12 + topic 2 + feature 8 + forward 1 + albums 1 path korunur."""
     doc = _openapi_doc(http)
     paths = doc["paths"]
     expected = OLD_PATHS | set(TOPIC_PATHS) | FEATURE_PATHS
-    assert len(expected) == TOTAL_PATHS, f"beklenen path kümesi 22 olmalı: {len(expected)}"
-    assert len(paths) == TOTAL_PATHS, f"22 path beklendi, gelen {len(paths)}: {sorted(paths)}"
+    assert len(expected) == TOTAL_PATHS, f"beklenen path kümesi 24 olmalı: {len(expected)}"
+    assert len(paths) == TOTAL_PATHS, f"24 path beklendi, gelen {len(paths)}: {sorted(paths)}"
     assert set(paths) == expected, (
         f"path kümesi beklenmedik: eksik={sorted(expected - set(paths))}, "
         f"fazla={sorted(set(paths) - expected)}"
     )
     op_count = sum(len(ops) for ops in paths.values() if isinstance(ops, dict))
     assert op_count == TOTAL_OPERATIONS, (
-        f"25 işlem beklendi, gelen {op_count}: "
+        f"27 işlem beklendi, gelen {op_count}: "
         f"{ {p: sorted(ops) for p, ops in paths.items() if isinstance(ops, dict)} }"
     )
     # Silme yok: OpenAPI'de hiç DELETE işlemi bulunmamalı (webhook DELETE dahil).

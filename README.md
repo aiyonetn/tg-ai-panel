@@ -1,44 +1,86 @@
-# TG AI Panel
+# Telegram Upload Araştırması ve TG AI Panel
 
-AI ajanlarının ve insanların bir Telegram hesabıyla **yüksek hızlı dosya yükleyip mesaj/sohbet yönetebilmesi** için FastAPI + Telethon tabanlı yerel REST API.
+> Ürün adı: **TG AI Panel** (önceki çalışma adı: TG Upload API). Teknik klasör `telegram-api/` / paket `tgapi`.
+> **Web arayüzü yoktur / kapsam dışıdır** (Panel işi kapatıldı; ürün API + CLI + MCP + doküman olarak çalışır).
 
-> Önceki çalışma adı: TG Upload API.
+Bu çalışma alanı iki ana çıktı içerir:
 
-- Dizin: [`telegram-api/`](telegram-api/)
-- Sözleşme: [`telegram-api/CONTRACT.md`](telegram-api/CONTRACT.md)
-- Doküman: [`telegram-api/README.md`](telegram-api/README.md) · AI kullanımı: [`telegram-api/docs/AI_KULLANIM.md`](telegram-api/docs/AI_KULLANIM.md) · [`telegram-api/llms.txt`](telegram-api/llms.txt)
-- OpenAPI: `http://127.0.0.1:8099/docs` (sunucu çalışırken)
+## 1. Araştırma + HTML rapor
 
-## Hızlı başlangıç
+| Dosya | Ne? |
+|---|---|
+| [`rapor/telegram-upload-raporu.html`](rapor/telegram-upload-raporu.html) | **İnsan dostu HTML rapor** — tek dosya, çevrimdışı açılır; özet, test sonuçları, grafikler, limitler, SSS, sözlük, öneriler |
+| [`arastirma/00-sentez-raporu.md`](arastirma/00-sentez-raporu.md) | Markdown sentez raporu (kaynaklar, ayrıntılar) |
+| [`arastirma/01-protokol-ve-tdlib.md`](arastirma/01-protokol-ve-tdlib.md) | MTProto upload protokolü, TDLib, resmî istemciler |
+| [`arastirma/02-kutuphaneler.md`](arastirma/02-kutuphaneler.md) | Telethon/Pyrogram/GramJS/teleproto/tdl/gotd/TDLib/Teldrive |
+| [`arastirma/03-ag-dc-limitler.md`](arastirma/03-ag-dc-limitler.md) | DC'ler, ağ, limitler, ToS |
+| [`arastirma/04-saha-benchmark.md`](arastirma/04-saha-benchmark.md) | Saha benchmark'ları, ölçüm protokolü, alternatifler |
+| [`arastirma/test-sonuclari.md`](arastirma/test-sonuclari.md) | Canlı test sonuçları (test hesabı, DC4, 256 MiB) + ham loglar |
+
+**Özet sonuç:** Bu sunucudaki test hesabında mevcut kurulum (Telethon seri + `cryptg` yok) **2,4 MB/s**; `cryptg` + 512 KiB parçalarda 8–16 paralel parça ile **~19,8 MB/s** (8,2×). Tek bağlantı yeterli; çok bağlantı bu kurulumda kazanç getirmiyor. 700 MB bölüm ~5 dk yerine ~35–40 s.
+
+## 2. TG AI Panel (ürün)
+
+AI ajanlarının ve insanların Telegram hesabıyla **yüksek hızlı dosya yükleyip mesaj/sohbet yönetebilmesi** için FastAPI + Telethon tabanlı yerel REST API.
+
+- Dizin: [`telegram-api/`](telegram-api/) · Sözleşme: [`CONTRACT.md`](telegram-api/CONTRACT.md) · Açık uçlar: [`docs/openapi.json`](telegram-api/docs/openapi.json)
+- Doküman: [`README.md`](telegram-api/README.md) · AI kullanımı: [`docs/AI_KULLANIM.md`](telegram-api/docs/AI_KULLANIM.md) · [`llms.txt`](telegram-api/llms.txt)
+- QA raporları: [`QA-RAPORU.md`](telegram-api/tests/QA-RAPORU.md) (çekirdek), [`QA-TOPICS-RAPORU.md`](telegram-api/tests/QA-TOPICS-RAPORU.md), [`QA-FEATURES-RAPORU.md`](telegram-api/tests/QA-FEATURES-RAPORU.md)
+- Notlar: [`FEATURES_NOTES.md`](telegram-api/data/FEATURES_NOTES.md) · [`TOPICS_NOTES.md`](telegram-api/data/TOPICS_NOTES.md) · [`ROOT_DOGRULAMA.md`](telegram-api/data/ROOT_DOGRULAMA.md)
+
+### Neler var? (24 path / 27 işlem, 14 MCP aracı)
+
+| Alan | Uçlar / yetenek |
+|---|---|
+| **Yükleme + job** | `POST /v1/uploads`, `POST /v1/messages`, `GET /v1/jobs`, `/jobs/{id}`, `/wait`, `/cancel`, `/retry`; dry-run, idempotency, doğrulama, video attribute + kapak |
+| **Albüm / çoklu dosya** | `POST /v1/albums` — tek job, 1..10 dosya; homojen öğeler tek Telegram medya grubu (`grouped=true`), video + `.srt` aynı job'da ardışık iki mesaj (Telegram heterojen grubu reddeder; `groups` alanı); öğe başına caption/`as`/kapak |
+| **İletme (forward)** | `POST /v1/forward` — kaynak `message_link` veya `chat`+`message_id`; `hide_author` (`drop_author`), `drop_media_captions` (+`hide_author` şartı), `topic`; `kind=forward` |
+| **Forum konuları** | `GET /v1/chats/{chat}/topics`, `/topics/{topic_id}`, `GET /v1/messages?topic=...` |
+| **Arama + yanıt** | `GET /v1/search?q=...` (global / sohbet / konu); `reply_to_message_id` (`POST /v1/messages` ve `POST /v1/uploads`) |
+| **Mükerrer ön kontrol** | `POST /v1/uploads/precheck` (caption / boyut / ad + SHA-256 defteri); `POST /v1/uploads` `precheck:true` → 409 `DUPLICATE_UPLOAD` |
+| **Ham medya bilgisi** | `GET /v1/messages` ve upload sonucu `document` / `verification`: `duration`, `width`, `height`; `file_sha256` |
+| **İndirme** | `POST /v1/downloads` (`message_link` veya `chat`+`message_id`, `dest_dir`); `kind=download`, `downloading`; `.part` + atomik taşıma; otomatik sonek; sha256 |
+| **Olaylar** | Webhook: `POST/GET /v1/webhooks`, `GET/PATCH /v1/webhooks/{id}`, `POST .../test`, `GET .../deliveries`; `job.done`/`job.failed`/`job.canceled`; HMAC-SHA256; 3 deneme (1 sn, 5 sn); SSE: `GET /v1/jobs/{id}/events` |
+| **AI yüzeyi** | `tgapi_client.py` (CLI: `search`, `precheck`, `download`, `forward`, `album`, `webhook`, `events`, `topics`, ...), `mcp_server.py` (14 araç; `tg_forward`, `tg_send_album` dahil), `/docs`, `/openapi.json`, `llms.txt`, `examples/` |
+| **Hesaplar / okuma** | `GET /v1/accounts`, `/accounts/{id}`, `/chats`, `/chats/{chat}`, `/messages`; `X-API-Key` / Bearer; hata zarfı |
+
+**Silme yoktur:** Telegram'da hiçbir mesaj silinmez; API'de `DELETE` ucu yoktur, webhook'lar `PATCH enabled:false` ile kapatılır.
+
+### Hızlı başlangıç
 
 ```bash
 cd telegram-api
-cp .env.example .env          # TGAPI_API_KEY ve yolları doldur
-cp config/accounts.example.json config/accounts.json   # hesap + session yolları
-bash run.sh                   # http://127.0.0.1:8099
+bash run.sh                       # http://127.0.0.1:8099  (/docs, /openapi.json)
+# API anahtarı: telegram-api/.env içindeki TGAPI_API_KEY
 .venv/bin/python tgapi_client.py health
+.venv/bin/python tgapi_client.py topics --chat -1003930719892 --limit 3
+.venv/bin/python tgapi_client.py search --q "Eileen" --chat -1003930719892 --topic 180
 ```
 
-Telegram `api_id`/`api_hash` hesap bazında `config/accounts.json` içinde ya da `TGAPI_ENV_FILE` ile gösterilen bir `.env` dosyasında tutulur.
+**Stremio tetikleme (webhook):** `POST /v1/webhooks` ile alıcı URL'ni `events:["job.done"]` + `secret` ile kaydet; iş bitince `X-TGAI-Signature: sha256=<HMAC(secret, raw body)>` başlıklı POST gider (gövde `{event, delivery_id, created_at, job}`; job içinde `result.document`, `verification`, `file_sha256`). `examples/webhook_receiver.py` yerel alıcı + HMAC doğrulama + Stremio örneği içerir; ayrıntı ve curl örnekleri `telegram-api/README.md` "Olaylar: Webhook & SSE" bölümünde.
 
-## Özellikler
+### Doğrulama (16.12.2026)
 
-- Paralel parça yüklemeli hızlı dosya gönderimi (512 KiB parça, 8–16 paralel; `cryptg` ile ~19–20 MB/s'ye kadar)
-- İş kuyruğu, hesap başına eşzamanlılık sınırı, FloodWait yönetimi
-- Mesaj gönderme, okuma, medya yükleme uçları; API anahtarı (`X-API-Key` / `Bearer`)
-- MCP sunucusu (`mcp_server.py`) ve Python istemcisi (`tgapi_client.py`)
-- SQLite iş durumu, yapılandırılabilir izinli kök dizinler
-- v0.1'de **silme ucu yoktur**; yalnızca yükleme, mesaj gönderme ve okuma vardır
+- QA (16.12.2026 güncel anlık görüntü): toplam collected **565** = **200 unit** + **365 integration**; `.venv/bin/python -m pytest -q -m unit` → **200 passed, 365 deselected, 0 skip**; yeni `tests/test_unit_album.py` **55 collected**; `tests/test_api_guards.py` **3 passed**; `tests/test_api_openapi_snapshot.py` **1 passed**. Tam integration suite bu doğrulamada **yeniden koşulmadı** (canlı Telegram gerektiren testler çalıştırılmadı). Önceki tarihsel anlık görüntüler: `task-8` hedefli birleşik koşu **427 passed, 1 skipped** (`tests/logs/album_fixup_final.log`; tam integration değil), feature eki **358 passed, 1 skipped** (`tests/logs/features_final.log`), topic eki **260 passed, 1 skipped**; tek skip sunucu restart testi (QA sunucuyu durdurmaz; restart kurtarma backend'de ayrı portta doğrulandı).
+- `examples/mcp_test.py`: **62/62** (14 araç); `examples/webhook_receiver.py --self-test`: **14/14**; root: canlı OpenAPI = `docs/openapi.json` (**24 path / 27 işlem**), `DELETE` yok, `/panel` 404.
+- Webhook uçtan uca: HMAC doğrulandı, 500→200 retry (aynı `delivery_id`), `job.failed` olayı, `account`/`events`/`enabled` filtreleri, restart'ta pending devam; SSE `job` → `end` (`done`/`failed`/`canceled`/`timeout`).
+- İndirme: `me`'deki 2048 B dosya → 2048 B + sha256; ikinci indirme `(1)` soneki; 130 MB link başlat+iptal → `.part`/hedef kalmadı.
+- Test mesajları (silinmedi): `me`'de **444–479** (eski) + **480–484** (feature eki) + forward **485–492** (backend 485–489, QA 490–492) + albüm **493–507** (backend 493–502, QA 503–507) + forward regresyon **508–510**. Gruplara hiç mesaj gönderilmedi; `a` hesabı kullanılmadı. Test webhook kayıtları `enabled:false` olarak DB'de durur (58 kayıt; DELETE ucu yok).
 
-## Testler
+### Bilinen sınırlar
 
-```bash
-cd telegram-api
-.venv/bin/python -m pytest tests/
-```
+- `a` hesabı hiç test edilmedi (session çalışma alanı dışında; ürün default'u `test`).
+- Forum topic + `reply_to_message_id` kombinasyonu gruplara yazmadan canlı test edilemedi (yalnız `me`'de reply + upload reply doğrulandı).
+- Topic içi arama son 200 konu mesajında yerel filtredir; 200'den eski mesajlar için `messages?topic=` ile sayfalama gerekir.
+- 130 MB indirme tamamlanana kadar değil, başlat+iptal ile doğrulandı; foto indirme canlı test edilmedi.
+- Webhook secret DB'de düz metin (HMAC için); SSRF engeli yok (yerel kullanım); at-least-once teslimat.
+- `as=document` + mp4'te Telegram kendi kapağını üretebilir; c=8'de ara sıra 2 sn `FLOOD_WAIT`.
+- **Web arayüzü yoktur**; tarayıcıdan dosya yükleme (multipart) eklenmedi.
+- **Forward:** tek mesaj; `ChatForwardsRestrictedError` canlı test edilemedi (`FORWARD_NOT_ALLOWED`), forum `topic` ile iletim grup yazmadan doğrulanamadı; `me`→`me` forward'ında Telegram `fwd_from` başlığı döndürmediğinden `author_hidden=false` dalı ancak grup→`me` ile görülebilir; farklı link yazımıyla aynı idempotency anahtarı 409 verir.
+- **Albüm:** Telegram `sendMultiMedia` homojen medya grubu ister; video + `.srt` aynı grupta kabul edilmez (`MEDIA_INVALID`) — tek job'da video mesajı + `.srt` belgesi ardışık gider (`grouped=false`, `groups` alanı), ikinci upload job'ı/kuyruk beklemesi yoktur. Homojen öğeler (2 video veya 2 belge) `grouped=true` olur. Altyazının Telegram istemcisinde videoya otomatik bağlandığı doğrulanmadı/vaat edilmez. Çok koşullu albümde retry aynı isteği yeni job olarak çalıştırır (tüm öğeleri yeniden yükler, ilk koşuyu tekrar gönderir → çift mesaj riski, dedupe yok); koşular arasında iptal önceki koşuların mesajlarını geri alamaz; `result.groups` yalnızca başarılı (`done`) job'da vardır, `failed`/`canceled` job'da `result` yoktur (`null`) — kısmi gönderimde hangi mesajların gittiğini `GET /v1/messages` ile kontrol edin. Öğeler sırayla yüklenir, dry-run yoktur, foto öğesi ayrı tip değildir (doküman gider).
 
 ## Güvenlik notları
 
-- `.env`, `config/accounts.json` ve session dosyaları sır içerir; git'e eklenmez (`.gitignore`), paylaşmayın.
+- `telegram-api/.env` ve `config/accounts.json` sır içerir; paylaşmayın, repoya eklemeyin.
 - API yalnızca `127.0.0.1`'e bağlanır ve `X-API-Key` ister; dışarı açmayın.
-- Session dosyaları (`*.session`) hesap erişimi demektir; asla repoya koymayın.
+- Test oturumu: `arastirma/hesap_447862617899.session` (chmod 600).

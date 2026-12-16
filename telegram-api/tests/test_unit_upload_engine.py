@@ -19,7 +19,7 @@ from telethon.tl.functions.upload import SaveBigFilePartRequest, SaveFilePartReq
 from telethon.tl.types import DocumentAttributeVideo, InputFile, InputFileBig
 
 from tgapi import upload_engine as ue
-from tgapi.errors import ApiError, FloodWaitExceeded, JobCanceled
+from tgapi.domain.errors import ApiError, FloodWaitExceeded, JobCanceled
 
 pytestmark = [pytest.mark.unit]
 
@@ -724,7 +724,7 @@ def test_send_uploaded_minimal_kwargs():
 
 def test_send_uploaded_all_options():
     client = FakeSendClient()
-    entity = {"id": -1001234567890}
+    entity = {"id": -1003910636325}
     input_file = InputFileBig(321, 128, "bolum.mkv")
     attr = DocumentAttributeVideo(duration=42, w=1920, h=1080, supports_streaming=True)
     thumb = Path("/tmp/kapak.jpg")

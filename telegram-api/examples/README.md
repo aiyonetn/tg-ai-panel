@@ -9,9 +9,9 @@ kullanım REST/curl, CLI (`tgapi_client.py`), MCP (`mcp_server.py`) ve bu
 
 | Dosya | Ne yapar | Gerçek gönderim? |
 |---|---|---|
-| [`curl_examples.sh`](curl_examples.sh) | Sağlık, hesaplar, dry-run upload, job bekleme, idempotency, job listesi, sohbet/mesaj okuma, **forum konuları (topics)**, **arama (search)**, **medya bilgisi (duration/width/height)**, **mükerrer ön kontrol (precheck)**, **webhook kaydı/liste/patch (enabled:false; test ATILMAZ)**, hata zarfı örnekleri | Varsayılan: **hayır** (yeni bölümler salt okunur). Opt-in: `--download` (me'deki mevcut küçük dosyayı `/tmp`'ye indirir; salt okuma, Telegram'dan silme yok), `--sse` (dry-run job + `curl -N`), `--webhook` (webhook `test` + dry-run tetikleme; gerçek POST atar, alıcı gerekir), `--send` (küçük dosya + metin → `me`) |
+| [`curl_examples.sh`](curl_examples.sh) | Sağlık, hesaplar, dry-run upload, job bekleme, idempotency, job listesi, sohbet/mesaj okuma, **forum konuları (topics)**, **arama (search)**, **medya bilgisi (duration/width/height)**, **mükerrer ön kontrol (precheck)**, **webhook kaydı/liste/patch (enabled:false; test ATILMAZ)**, hata zarfı örnekleri (**forward** ve **albüm** hata örnekleri dahil) | Varsayılan: **hayır** (yeni bölümler salt okunur). Opt-in: `--download` (me'deki mevcut küçük dosyayı `/tmp`'ye indirir; salt okuma, Telegram'dan silme yok), `--forward` (me'deki mevcut bir mesajı `me`'ye forward eder; **yeni mesaj oluşur**, Telegram'dan silme yok), `--album` (küçük video + `.srt` altyazıyı `me`'ye **tek albüm job'ı** olarak gönderir; video + `.srt` karışık medya sınıfı olduğundan ayrı ardışık mesajlar olur: `grouped=false`, `result.groups` iki tek-öğeli koşu; **yeni mesajlar oluşur**, Telegram'dan silme yok), `--sse` (dry-run job + `curl -N`), `--webhook` (webhook `test` + dry-run tetikleme; gerçek POST atar, alıcı gerekir), `--send` (küçük dosya + metin → `me`) |
 | [`python_client_demo.py`](python_client_demo.py) | `tgapi_client.py` kullanımı: health, accounts, chats, messages, topics, **search**, **medya bilgisi**, **precheck**, **webhook listesi** (hepsi salt okunur); `--dry-run-mb N` ile hız ölçümü | Varsayılan: **hayır**. `--download-small` mevcut küçük dosyayı `/tmp`'ye indirir (salt okuma; çıkışta siler); `--send-small` küçük dosya + mesaj → `me` |
-| [`mcp_test.py`](mcp_test.py) | `mcp_server.py`'yi stdio alt süreci olarak başlatıp MCP protokolünü test eder: `initialize` → `notifications/initialized` → `ping` → `tools/list` (**12 araç**) → `tg_health` → salt okunur topic okuma → **`tg_search`** (global + chat+topic; boş `q` hatası) → **`tg_precheck_upload`** (caption eşleşmesi + yanlış caption; `/tmp`'de geçici dosya) → **`tg_download` yalnız şema/istemci doğrulaması (çağrı YOK)** → hata yolları → varsayılan `protocolVersion` (**47 kontrol**) | **hayır** (salt okunur; gerçek upload/send/download çağrısı yapmaz; `me`'ye/gruba mesaj göndermez) |
+| [`mcp_test.py`](mcp_test.py) | `mcp_server.py`'yi stdio alt süreci olarak başlatıp MCP protokolünü test eder: `initialize` → `notifications/initialized` → `ping` → `tools/list` (**14 araç**) → `tg_health` → salt okunur topic okuma → **`tg_search`** (global + chat+topic; boş `q` hatası) → **`tg_precheck_upload`** (caption eşleşmesi + yanlış caption; `/tmp`'de geçici dosya) → **`tg_download` yalnız şema/istemci doğrulaması (çağrı YOK)** → **`tg_forward` yalnız şema/istemci doğrulaması (gerçek iletme YOK)** → **`tg_send_album` yalnız şema/istemci doğrulaması (gerçek albüm gönderimi YOK)** → hata yolları → varsayılan `protocolVersion` (**62 kontrol**) | **hayır** (salt okunur; gerçek upload/send/download/forward/album çağrısı yapmaz; `me`'ye/gruba mesaj göndermez) |
 | [`webhook_receiver.py`](webhook_receiver.py) | Yerel webhook alıcısı (`127.0.0.1:8765`): `X-TGAI-Signature: sha256=…` HMAC-SHA256 doğrulama (geçersizse 401), `job.done`/`job.failed`/`job.canceled`/`webhook.test` işleme, `--fail-first N` ile yeniden deneme demosu (1 sn/5 sn; 3 deneme), **Stremio indeks tetikleme örneği**, `--register` (webhook oluşturur, çıkışta `enabled:false`), `--self-test` (14 kontrol) | **hayır** (yalnızca alıcı; Telegram'a yazmaz/silmez). `--register` API'de webhook kaydı oluşturur/devre dışı bırakır (silme yok) |
 
 ## Ön koşullar
@@ -25,7 +25,7 @@ kullanım REST/curl, CLI (`tgapi_client.py`), MCP (`mcp_server.py`) ve bu
 ## Güvenli çalıştırmalar (önerilen ilk adım)
 
 ```bash
-cd ~/tg-ai-panel/telegram-api
+cd /home/claudecodexsever/Projeler/3/telegram-api
 
 # 1) curl örnekleri — dry-run + salt okunur + yeni bölümler (search, medya,
 #    precheck, webhook kaydı enabled:false) + hata örnekleri
@@ -36,7 +36,7 @@ bash examples/curl_examples.sh
 .venv/bin/python examples/python_client_demo.py
 .venv/bin/python examples/python_client_demo.py --dry-run-mb 32
 
-# 3) MCP stdio duman testi (47 kontrol; 12 araç + topic/arama/precheck okuma/hata)
+# 3) MCP stdio duman testi (62 kontrol; 14 araç + topic/arama/precheck okuma/hata)
 .venv/bin/python examples/mcp_test.py
 TGAPI_MCP_TEST_VERBOSE=1 .venv/bin/python examples/mcp_test.py   # sunucu stderr'i ile
 
@@ -52,46 +52,59 @@ kalır); `--webhook` verilmedikçe `test` ucu çağrılmaz.
 ## Yeni özellikler — salt okunur bölümler
 
 Aşağıdaki komutlar yalnızca **okur** (mesaj göndermez/silmez); test forum
-grupları `-1001234567001` (Regular Show) ve `-1001234567003` (Adventure Time);
+grupları `-1003930719892` (Regular Show) ve `-1004499591562` (Adventure Time);
 `me` forum değildir.
 
 ```bash
-cd ~/tg-ai-panel/telegram-api
+cd /home/claudecodexsever/Projeler/3/telegram-api
 P=.venv/bin/python
 
 # Arama: global + forum konusu (+ sohbet) — msg 256 "Eileen" sonucu
 $P tgapi_client.py search --q "Regular Show" --limit 3
-$P tgapi_client.py search --q Eileen --chat -1001234567001 --topic 180 --json
-$P tgapi_client.py search --q "Regular Show" --chat -1001234567001 --limit 5 --offset-id 256
+$P tgapi_client.py search --q Eileen --chat -1003930719892 --topic 180 --json
+$P tgapi_client.py search --q "Regular Show" --chat -1003930719892 --limit 5 --offset-id 256
 # Hatalar: boş q → çıkış 2; forum olmayan sohbet + topic → API 400 NOT_A_FORUM (çıkış 1)
 $P tgapi_client.py search --q ""
-curl -s -H "X-API-Key: $TGAPI_API_KEY" "http://127.0.0.1:8099/v1/search?q=test&chat=-1001234567002&topic=5"
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "http://127.0.0.1:8099/v1/search?q=test&chat=-1004394009245&topic=5"
 
 # Medya bilgisi: msg 256 → duration=677.0, width=1600, height=900
-$P tgapi_client.py messages --chat -1001234567001 --topic 180 --limit 1 --json
+$P tgapi_client.py messages --chat -1003930719892 --topic 180 --limit 1 --json
 
 # Mükerrer ön kontrol (salt okunur; job oluşturmaz)
 CAP="$(curl -s -H "X-API-Key: $TGAPI_API_KEY" \
-  "http://127.0.0.1:8099/v1/messages?chat=-1001234567001&topic=180&limit=1" | \
+  "http://127.0.0.1:8099/v1/messages?chat=-1003930719892&topic=180&limit=1" | \
   $P -c 'import json,sys; print(json.load(sys.stdin)["data"]["items"][0]["text"])')"
 printf 'ornek precheck dosyasi\n' > /tmp/tgapi_precheck_ornek.bin
 $P tgapi_client.py precheck --path /tmp/tgapi_precheck_ornek.bin \
-  --target -1001234567001 --topic 180 --caption "$CAP"
+  --target -1003930719892 --topic 180 --caption "$CAP"
 # yanlış caption → exists=false; me + olmayan caption → false; dosya /tmp'den silinir
 $P tgapi_client.py precheck --path /tmp/tgapi_precheck_ornek.bin --target me --caption "olmayan"
 rm -f /tmp/tgapi_precheck_ornek.bin
 
 # Webhook listesi (salt okunur; secret gizli)
 $P tgapi_client.py webhook list
+
+# İletme (forward) doğrulama örnekleri — kaynak/hedef doğrulaması (gerçek iletme YOK):
+$P tgapi_client.py forward --help
+$P tgapi_client.py forward --target me --chat me            # --message-id eksik → çıkış 2
+$P tgapi_client.py forward --target me --drop-media-captions --chat me --message-id 480  # --hide-author eksik → çıkış 2
+
+# Albüm (çoklu dosya) doğrulama örnekleri — istemci/şema doğrulaması (gerçek albüm YOK):
+$P tgapi_client.py album --help
+$P tgapi_client.py album --target me                          # --file eksik → çıkış 2
+$P tgapi_client.py album --file "/tmp/a.txt::x::y" --target me  # caption'da '::' → çıkış 2
+$P tgapi_client.py album --file /tmp/x.bin --target me --concurrency 99  # aralık dışı → çıkış 2
+# API hatası örneği (mesaj göndermez; dosya yok → 400 FILE_NOT_FOUND):
+$P tgapi_client.py album --file /tmp/tgapi_olmayan_dosya.bin --target me
 ```
 
 Topic (forum konusu) salt okunur okuma:
 
 ```bash
-$P tgapi_client.py topics --chat -1001234567001 --limit 3       # tablo
-$P tgapi_client.py topics --chat -1001234567001 --topic-id 180  # tek konu
-$P tgapi_client.py topics --chat -1001234567001 --q "Sezon 07" --json
-$P tgapi_client.py messages --chat -1001234567001 --topic 154 --limit 3
+$P tgapi_client.py topics --chat -1003930719892 --limit 3       # tablo
+$P tgapi_client.py topics --chat -1003930719892 --topic-id 180  # tek konu
+$P tgapi_client.py topics --chat -1003930719892 --q "Sezon 07" --json
+$P tgapi_client.py messages --chat -1003930719892 --topic 154 --limit 3
 bash examples/curl_examples.sh     # 9b) topic bölümleri + 10b/10c hata örnekleri dahil
 ```
 
@@ -107,7 +120,7 @@ bilinçli olarak yapılır (bkz. [../README.md](../README.md#forum-konuları-top
 `job.done` üretir → alıcı HMAC'i doğrular, Stremio tetikleme örneğini basar.
 
 ```bash
-cd ~/tg-ai-panel/telegram-api
+cd /home/claudecodexsever/Projeler/3/telegram-api
 P=.venv/bin/python
 
 # Terminal 1: alıcı + kayıt (ör. 60 sn dinle; Ctrl-C ile de kapanabilir)
@@ -154,7 +167,7 @@ sınırlar): [../README.md](../README.md#olaylar-webhook--sse). SSE'de
 > göndermeyin; yalnızca `test` hesabı kullanılır; gruplara test mesajı yok.
 
 ```bash
-cd ~/tg-ai-panel/telegram-api
+cd /home/claudecodexsever/Projeler/3/telegram-api
 P=.venv/bin/python
 
 # İndirme (salt okuma): me'deki mevcut küçük dosya → /tmp; çıkışta silinir
@@ -162,7 +175,7 @@ bash examples/curl_examples.sh --download
 $P examples/python_client_demo.py --download-small
 $P tgapi_client.py download --chat me --message-id 444 --dest-dir /tmp/tgapi_indirilenler --wait
 #   not: 444 yerine `messages --chat me --limit 100` ile bulduğunuz küçük dosya mesaj ID'si
-$P tgapi_client.py download --message-link https://t.me/c/1234567001/256 \
+$P tgapi_client.py download --message-link https://t.me/c/3930719892/256 \
   --dest-dir /tmp/tgapi_indirilenler --wait   # 130 MB grup videosu; istemezseniz çalıştırmayın
 
 # Gerçek gönderim (yalnızca me): küçük dosya + metin mesajı
@@ -173,6 +186,37 @@ $P tgapi_client.py messages --chat me --limit 5
 $P tgapi_client.py send --target me --text "TGAPI yanıt testi" --reply-to 450 --wait
 $P tgapi_client.py upload --path /tmp/kucuk.txt --target me --caption "yanıtlı dosya" \
   --reply-to 450 --precheck --wait
+
+# İletme (forward) — GERÇEK gönderim: me'deki mevcut mesajı me'ye forward eder
+# (içerik yeniden yüklenmez; yeni forward mesajı oluşur; Telegram'dan silme yok).
+# Kaynak için `messages --chat me --limit 5` ile var olan bir mesaj ID'si seçin.
+bash examples/curl_examples.sh --forward
+$P tgapi_client.py forward --chat me --message-id 480 --target me --wait
+$P tgapi_client.py forward --chat me --message-id 480 --target me \
+  --hide-author --drop-media-captions --wait
+#   hide_author: orijinal göndereni gizler (drop_author); mesaj senin hesabından
+#   forward görünür. drop_media_captions: caption'ı atar; hide_author ŞART.
+#   Korunan içerik (noforwards) → job failed FORWARD_NOT_ALLOWED (retryable=false).
+
+# Albüm (çoklu dosya) — GERÇEK gönderim (yalnızca me): video + .srt altyazı TEK job
+# (yeni mesajlar oluşur; Telegram'dan silme yok; 1..10 öğe; dry-run YOK).
+# Telegram farklı medya sınıflarını aynı grupta kabul etmez: video + .srt karışık
+# sınıf → ayrı ardışık mesajlar (grouped=false, grouped_id=null, result.groups
+# iki tek-öğeli koşu); yine tek job'dur (ikinci kuyruk beklemesi yok). Aynı sınıf
+# öğeler (ör. 2 .srt veya 2 video) tek Telegram medya grubunda birleşir (grouped=true).
+# /tmp altında küçük bir mp4 (ffmpeg) + .srt üretin (tabloda: curl_examples.sh --album
+# bu dosyaları kendisi üretir/siler) ve tek albüm job'ında gönderin:
+bash examples/curl_examples.sh --album
+$P tgapi_client.py album --file "/tmp/bolum.mp4::🎬 Bölüm 1" --file /tmp/bolum.srt \
+  --target me --wait
+$P tgapi_client.py album --file /tmp/a.txt --file "/tmp/b.txt::ikinci" --target me \
+  --silent --wait --json
+#   Video + altyazı tek job'da (ikinci job/kuyruk yok), ancak karışık medya sınıfı
+#   ayrı ardışık mesajlarda gider (grouped=false, result.groups); .srt/.vtt auto'da
+#   dokümandır; altyazının istemcide videoya otomatik bağlanması doğrulanmadı
+#   (ürün vaadi değil); 1 öğeli albüm gruplanmaz. Tek grup isteniyorsa tüm öğeler
+#   aynı sınıf olmalı (video as=document oynatımı kaybeder, önerilmez).
+#   UPLOAD_FAILED (502, retryable) → retry veya yeni POST /v1/albums.
 ```
 
 `--send` / `--send-small` verilmediğinde bu adımlar atlanır ve betikler
@@ -186,6 +230,8 @@ yerel olarak silin (Telegram'dan silme yok).
 .venv/bin/python tgapi_client.py messages --chat me --limit 5
 .venv/bin/python tgapi_client.py jobs --limit 5
 .venv/bin/python tgapi_client.py jobs --kind download --limit 5
+.venv/bin/python tgapi_client.py jobs --kind forward --limit 5
+.venv/bin/python tgapi_client.py jobs --kind album --limit 5
 .venv/bin/python tgapi_client.py webhook list
 ```
 
@@ -205,7 +251,7 @@ yerel olarak silin (Telegram'dan silme yok).
   çağrısı için sunucu ayakta olmalıdır (MCP protokol kontrolleri sunucusuz da
   geçer).
 - `NOT_A_FORUM` → topic/arama ucu forum grubu olmayan sohbete çağrıldı (`me`
-  forum değildir); `-1001234567001` / `-1001234567003` gibi forum gruplarını
+  forum değildir); `-1003930719892` / `-1004499591562` gibi forum gruplarını
   kullanın; `--q` ile `chat`+`topic` uyumunu kontrol edin.
 - `TOPIC_NOT_FOUND` → konu ID'si yok (`999999`); `topics` listesindeki `id`'yi
   kullanın (örn. 180 = Sezon 07, 154 = Sezon 06).
@@ -216,6 +262,25 @@ yerel olarak silin (Telegram'dan silme yok).
 - `LINK_INVALID` / `DEST_INVALID` → `t.me/c/<internal>/<msg>` (veya
   `t.me/<kullanıcıadı>/<msg>`) biçimi ve `/tmp` altında mutlak `dest_dir`
   kullanın.
+- `FORWARD_NOT_ALLOWED` (job failed, retryable=false) → kaynak korumalı
+  (`noforwards`); iletilemez, yeniden denemeyin (`tg_download` +
+  `tg_upload_file` ile ayrı gönderin). `FORWARD_FAILED` (502, retryable=true)
+  → geçici RPC/bağlantı hatası; `retry` veya yeni `POST /v1/forward`.
+- `forward` istemci doğrulaması: `--target` zorunlu; `--message-link` VEYA
+  `--chat`+`--message-id`; `--drop-media-captions` `--hide-author` ister;
+  ihlalde çıkış 2 (HTTP isteği yapılmaz).
+- `album` istemci doğrulaması: `--target` ve en az bir `--file` zorunlu;
+  `--file` değeri `yol` veya `yol::caption` (caption içinde `::` yok); 1..10
+  öğe; ihlalde çıkış 2 (HTTP isteği yapılmaz). API'de boş `items`/>10 → 422
+  `VALIDATION_ERROR`; altyazı `.srt`/`.vtt` auto'da doküman; `dry_run` yok.
+- `UPLOAD_FAILED` (albüm / 502, retryable=true) → `sendMultiMedia` RPC/bağlantı
+  hatası; `retry` veya yeni `POST /v1/albums`. MCP'de `isError:false` +
+  `job.status:"failed"`. Video + `.srt` → `grouped=false`, `grouped_id=null`,
+  `result.groups` 2 tek-öğeli koşu (tek job; ikinci kuyruk yok); bu normaldir,
+  hata değildir. Aynı sınıf öğeler (tümü video veya tümü belge) tek grupta
+  birleşir (`grouped=true`). Altyazının Telegram istemcisinde videoya otomatik
+  bağlanması doğrulanmadı; tek grup isteniyorsa video `as=document` gerekir
+  (oynatım/attribute kaybı; önerilmez).
 - Webhook `delivered:false` → alıcı çalışmıyor/2xx dönmüyor; önce
   `webhook_receiver.py --self-test`, sonra `webhook deliveries WH_ID --limit 5`.
 - SSE 401 → `EventSource` değil `curl -N -H "X-API-Key: ..."` veya

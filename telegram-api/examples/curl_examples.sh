@@ -13,6 +13,18 @@
 #     --send       `me` hedefine küçük dosya + metin mesajı (GERÇEK GÖNDERİM)
 #     --download   `me`'deki mevcut küçük dosyayı /tmp'ye indirir (salt okuma;
 #                  Telegram'dan silme yok; geçici dizin çıkışta silinir)
+#     --forward    `me`'deki mevcut bir mesajı `me`'ye Telegram forward olarak
+#                  iletir (GERÇEK GÖNDERİM; içerik yeniden yüklenmez; yeni
+#                  forward mesajı oluşur; Telegram'dan silme yok)
+#     --album      `me`'ye küçük bir video + `.srt` altyazıyı TEK albüm job'ı
+#                  olarak gönderir (GERÇEK GÖNDERİM; 1..10 öğe; tek job; yeni
+#                  mesajlar oluşur; Telegram'dan silme yok; geçici medya /tmp'de
+#                  üretilir ve çıkışta silinir). ffmpeg varsa video + `.srt`
+#                  karışık medya sınıfıdır → ayrı ardışık mesajlar: grouped=false,
+#                  grouped_id=null, result.groups iki tek-öğeli koşu. ffmpeg
+#                  yoksa video yerine küçük metin dosyası kullanılır; iki belge
+#                  aynı sınıf olduğundan tek grupta birleşir: grouped=true, ortak
+#                  grouped_id, result.groups tek koşu.
 #     --sse        dry-run job ile `curl -N` SSE akışı (yavaş; mesaj göndermez)
 #     --webhook    webhook `test` ucu + dry-run job tetikleme (gerçek POST atar;
 #                  önce alıcı: examples/webhook_receiver.py); sonunda enabled:false
@@ -21,6 +33,8 @@
 #     bash examples/curl_examples.sh                 # güvenli (salt okunur + dry_run)
 #     bash examples/curl_examples.sh --send          # + `me` hedefine küçük gerçek gönderim
 #     bash examples/curl_examples.sh --download      # + me'deki küçük dosyayı /tmp'ye indir
+#     bash examples/curl_examples.sh --forward       # + me'deki mevcut mesajı me'ye forward et
+#     bash examples/curl_examples.sh --album         # + me'ye video + .srt tek job (karışık sınıf → ayrı mesajlar)
 #     bash examples/curl_examples.sh --sse           # + dry-run job ile SSE curl -N
 #     bash examples/curl_examples.sh --webhook       # + webhook test + dry-run tetikleme
 #     bash examples/curl_examples.sh --dry-mb 64     # dry-run dosya boyutu (vars. 32 MiB)
@@ -48,6 +62,8 @@ API_KEY="${TGAPI_API_KEY:-}"
 SEND=0
 SSE=0
 DOWNLOAD=0
+FORWARD=0
+ALBUM=0
 WEBHOOK=0
 WEBHOOK_URL="${WEBHOOK_URL:-http://127.0.0.1:8765/hook}"
 DRY_MB="${DRY_MB:-32}"
@@ -61,6 +77,8 @@ while [ $# -gt 0 ]; do
     --send) SEND=1 ;;
     --sse) SSE=1 ;;
     --download) DOWNLOAD=1 ;;
+    --forward) FORWARD=1 ;;
+    --album) ALBUM=1 ;;
     --webhook) WEBHOOK=1 ;;
     --webhook-url)
       shift
@@ -76,7 +94,7 @@ while [ $# -gt 0 ]; do
       exit 0
       ;;
     *)
-      echo "Bilinmeyen argüman: $1 (kullanım: bash examples/curl_examples.sh [--send] [--download] [--sse] [--webhook] [--webhook-url URL] [--dry-mb N])" >&2
+      echo "Bilinmeyen argüman: $1 (kullanım: bash examples/curl_examples.sh [--send] [--download] [--forward] [--album] [--sse] [--webhook] [--webhook-url URL] [--dry-mb N])" >&2
       exit 2
       ;;
   esac
@@ -157,7 +175,7 @@ fi
 
 echo "TG AI Panel curl örnekleri — base: $BASE"
 echo "Mod: $([ "$SEND" = "1" ] && echo 'GÜVENLİ + GERÇEK GÖNDERİM (--send): hedef me' || echo 'güvenli (salt okunur + dry_run; gerçek gönderim yok)')"
-echo "Opt-in: download=$([ "$DOWNLOAD" = "1" ] && echo açık || echo kapalı) sse=$([ "$SSE" = "1" ] && echo açık || echo kapalı) webhook=$([ "$WEBHOOK" = "1" ] && echo 'açık (test + tetikleme)' || echo 'kapalı (yalnız kayıt/liste/patch)')"
+echo "Opt-in: download=$([ "$DOWNLOAD" = "1" ] && echo açık || echo kapalı) forward=$([ "$FORWARD" = "1" ] && echo açık || echo kapalı) album=$([ "$ALBUM" = "1" ] && echo açık || echo kapalı) sse=$([ "$SSE" = "1" ] && echo açık || echo kapalı) webhook=$([ "$WEBHOOK" = "1" ] && echo 'açık (test + tetikleme)' || echo 'kapalı (yalnız kayıt/liste/patch)')"
 echo "Dry-run dosya boyutu: ${DRY_MB} MiB"
 
 TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
@@ -252,31 +270,31 @@ api GET "/v1/messages?chat=me&limit=5" | pretty
 
 # ---------------------------------------------------------------------------
 # Forum konuları (topics) — SALT OKUNUR; mesaj göndermez, silmez.
-# Test forum grupları: -1001234567001 (Regular Show; 9 öğe = General + 8 sezon,
-# count=8) ve -1001234567003 (Adventure Time; 13 öğe, count=12). 'me' forum
+# Test forum grupları: -1003930719892 (Regular Show; 9 öğe = General + 8 sezon,
+# count=8) ve -1004499591562 (Adventure Time; 13 öğe, count=12). 'me' forum
 # değildir. Topic ID = mesajlardaki reply_to = topics listesindeki id.
 # ---------------------------------------------------------------------------
 echo
 echo "### 9b) Forum konuları — salt okunur (GET /v1/chats/{chat}/topics...)"
-echo "-- 9b-1) Konu listesi: GET /v1/chats/-1001234567001/topics?limit=10 (Regular Show; 9 öğe, count=8)"
-echo "curl -s -H \"X-API-Key: \$TGAPI_API_KEY\" \"$BASE/v1/chats/-1001234567001/topics?limit=10\" | python3 -m json.tool"
-api GET "/v1/chats/-1001234567001/topics?limit=10" | pretty
+echo "-- 9b-1) Konu listesi: GET /v1/chats/-1003930719892/topics?limit=10 (Regular Show; 9 öğe, count=8)"
+echo "curl -s -H \"X-API-Key: \$TGAPI_API_KEY\" \"$BASE/v1/chats/-1003930719892/topics?limit=10\" | python3 -m json.tool"
+api GET "/v1/chats/-1003930719892/topics?limit=10" | pretty
 
 echo
-echo "-- 9b-2) Başlıkta arama: GET /v1/chats/-1001234567001/topics?q=Sezon%2007"
-api GET "/v1/chats/-1001234567001/topics?q=Sezon%2007" | pretty
+echo "-- 9b-2) Başlıkta arama: GET /v1/chats/-1003930719892/topics?q=Sezon%2007"
+api GET "/v1/chats/-1003930719892/topics?q=Sezon%2007" | pretty
 
 echo
-echo "-- 9b-3) Tek konu: GET /v1/chats/-1001234567001/topics/180 (\"🎬 Sezon 07\", top_message=256)"
-api GET "/v1/chats/-1001234567001/topics/180" | pretty
+echo "-- 9b-3) Tek konu: GET /v1/chats/-1003930719892/topics/180 (\"🎬 Sezon 07\", top_message=256)"
+api GET "/v1/chats/-1003930719892/topics/180" | pretty
 
 echo
-echo "-- 9b-4) Konunun mesajları: GET /v1/messages?chat=-1001234567001&topic=154&limit=3 (Sezon 06; reply_to 154)"
-api GET "/v1/messages?chat=-1001234567001&topic=154&limit=3" | pretty
+echo "-- 9b-4) Konunun mesajları: GET /v1/messages?chat=-1003930719892&topic=154&limit=3 (Sezon 06; reply_to 154)"
+api GET "/v1/messages?chat=-1003930719892&topic=154&limit=3" | pretty
 
 echo
-echo "-- 9b-5) İkinci forum grubu: GET /v1/chats/-1001234567003/topics?limit=100 (Adventure Time; 13 öğe, count=12)"
-api GET "/v1/chats/-1001234567003/topics?limit=100" | pretty
+echo "-- 9b-5) İkinci forum grubu: GET /v1/chats/-1004499591562/topics?limit=100 (Adventure Time; 13 öğe, count=12)"
+api GET "/v1/chats/-1004499591562/topics?limit=100" | pretty
 
 # ---------------------------------------------------------------------------
 # Yeni özellikler — SALT OKUNUR: arama, medya bilgisi, mükerrer ön kontrol,
@@ -289,8 +307,8 @@ echo 'curl -s -H "X-API-Key: $TGAPI_API_KEY" "'"$BASE"'/v1/search?q=Regular%20Sh
 api GET "/v1/search?q=Regular%20Show&limit=3" | pretty
 
 echo
-echo "-- 9c-2) Forum konusunda arama: GET /v1/search?q=Eileen&chat=-1001234567001&topic=180&limit=5 (msg 256 beklenir)"
-api GET "/v1/search?q=Eileen&chat=-1001234567001&topic=180&limit=5" | pretty
+echo "-- 9c-2) Forum konusunda arama: GET /v1/search?q=Eileen&chat=-1003930719892&topic=180&limit=5 (msg 256 beklenir)"
+api GET "/v1/search?q=Eileen&chat=-1003930719892&topic=180&limit=5" | pretty
 
 echo
 echo "-- 9c-3) Sohbette arama: GET /v1/search?q=TGAPI&chat=me&limit=3"
@@ -298,7 +316,7 @@ api GET "/v1/search?q=TGAPI&chat=me&limit=3" | pretty
 
 echo
 echo "### 9d) Medya bilgisi — duration/width/height (GET /v1/messages?chat=...&topic=180&limit=1; msg 256)"
-MEDIA_JSON="$(api GET "/v1/messages?chat=-1001234567001&topic=180&limit=1")"
+MEDIA_JSON="$(api GET "/v1/messages?chat=-1003930719892&topic=180&limit=1")"
 printf '%s' "$MEDIA_JSON" | pretty
 printf '%s' "$MEDIA_JSON" | python3 -c 'import json,sys
 d=json.load(sys.stdin); d=d.get("data") or d; items=d.get("items") or []
@@ -311,19 +329,19 @@ echo "### 9e) Mükerrer ön kontrol — salt okunur, job oluşturmaz (POST /v1/u
 PRECHECK_FILE="$TMP_WORK/precheck_kucuk_${TOKEN}.bin"
 printf 'TGAPI precheck ornegi %s\n' "$TOKEN" > "$PRECHECK_FILE"
 echo "Dosya: $PRECHECK_FILE ($(wc -c < "$PRECHECK_FILE" | tr -d ' ') bayt)"
-PRECHECK_JSON="$(api GET "/v1/messages?chat=-1001234567001&topic=180&limit=1")"
+PRECHECK_JSON="$(api GET "/v1/messages?chat=-1003930719892&topic=180&limit=1")"
 PRECHECK_CAPTION="$(printf '%s' "$PRECHECK_JSON" | python3 -c 'import json,sys
 d=json.load(sys.stdin); d=d.get("data") or d; items=d.get("items") or []
 m=next((x for x in items if x.get("id")==256), items[0] if items else {})
 print(m.get("text") or "")')"
 echo "-- hedefteki msg 256 caption'ı alındı (ilk 80 karakter): $(printf '%s' "$PRECHECK_CAPTION" | head -c 80 | tr '\n' ' ')..."
 echo "-- 9e-1) caption eşleşmesi (dosya farklı → exists=true, reasons=[caption] beklenir):"
-BODY="$(python3 -c 'import json,sys; print(json.dumps({"target":"-1001234567001","topic":180,"caption":sys.argv[1],"file_path":sys.argv[2],"scan_limit":100}, ensure_ascii=False))' "$PRECHECK_CAPTION" "$PRECHECK_FILE")"
+BODY="$(python3 -c 'import json,sys; print(json.dumps({"target":"-1003930719892","topic":180,"caption":sys.argv[1],"file_path":sys.argv[2],"scan_limit":100}, ensure_ascii=False))' "$PRECHECK_CAPTION" "$PRECHECK_FILE")"
 api POST /v1/uploads/precheck "$BODY" | pretty
 
 echo
 echo "-- 9e-2) yanlış caption + farklı dosya → exists=false beklenir:"
-BODY="$(python3 -c 'import json,sys; print(json.dumps({"target":"-1001234567001","topic":180,"caption":"TGAPI olmayan caption "+sys.argv[1],"file_path":sys.argv[2],"scan_limit":100}, ensure_ascii=False))' "$TOKEN" "$PRECHECK_FILE")"
+BODY="$(python3 -c 'import json,sys; print(json.dumps({"target":"-1003930719892","topic":180,"caption":"TGAPI olmayan caption "+sys.argv[1],"file_path":sys.argv[2],"scan_limit":100}, ensure_ascii=False))' "$TOKEN" "$PRECHECK_FILE")"
 api POST /v1/uploads/precheck "$BODY" | pretty
 
 echo
@@ -455,6 +473,90 @@ fi
 
 # ---------------------------------------------------------------------------
 echo
+echo "### 9i) İletme — POST /v1/forward (opt-in: --forward; yalnız me'deki mevcut mesaj → me)"
+if [ "$FORWARD" = "1" ]; then
+  FWD_ME_JSON="$(api GET "/v1/messages?chat=me&limit=10")"
+  FWD_PICK="$(printf '%s' "$FWD_ME_JSON" | python3 -c 'import json,sys
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    d={}
+d=d.get("data") or d
+items=d.get("items") or []
+print(items[0].get("id") if items and items[0].get("id") else "")')"
+  if [ -n "$FWD_PICK" ]; then
+    echo "-- kaynak: me / message_id=$FWD_PICK → hedef: me (yeni forward mesajı oluşur; Telegram'dan silme yok)"
+    FWD_BODY="$(python3 -c 'import json,sys; print(json.dumps({"chat":"me","message_id":int(sys.argv[1]),"target":"me"}))' "$FWD_PICK")"
+    echo "-- 9i-1) POST /v1/forward (chat+message_id, target=me):"
+    FWD_RESP="$(api POST /v1/forward "$FWD_BODY")"
+    printf '%s' "$FWD_RESP" | pretty
+    FWD_ID="$(printf '%s' "$FWD_RESP" | job_id)"
+    if [ -n "$FWD_ID" ]; then
+      echo "-- bekle: GET /v1/jobs/$FWD_ID/wait?timeout_seconds=120"
+      api GET "/v1/jobs/$FWD_ID/wait?timeout_seconds=120" | pretty
+      echo "-- 9i-2) GET /v1/jobs?kind=forward&limit=5:"
+      api GET "/v1/jobs?kind=forward&limit=5" | pretty
+    fi
+  else
+    echo "UYARI: me'de forward edilecek mesaj bulunamadı; iletme örneği atlandı." >&2
+  fi
+else
+  echo "İletme bölümü atlandı (opt-in): bash examples/curl_examples.sh --forward"
+  echo "  Yalnızca me'deki mevcut bir mesaj me'ye forward edilir (yeni mesaj oluşur)."
+fi
+
+# ---------------------------------------------------------------------------
+echo
+echo "### 9j) Albüm / çoklu dosya — POST /v1/albums (opt-in: --album; video + .srt tek job)"
+# Beklenti: ffmpeg varsa video + .srt karışık medya sınıfıdır; Telegram bunları tek
+# grupta kabul etmez (400 MEDIA_INVALID); backend media_class başına ardışık koşulara
+# böler: sonuçta grouped=false, grouped_id=null, result.groups iki tek-öğeli koşu olur.
+# ffmpeg yoksa video yerine küçük metin dosyası kullanılır; iki belge (metin + .srt)
+# aynı sınıftır → tek Telegram medya grubu: grouped=true, ortak grouped_id, result.groups
+# tek koşu olur. Her iki durumda da TEK job'dur (ikinci upload job'ı/kuyruk beklemesi yok;
+# öğe sırası/caption korunur). Aynı sınıf öğeler (ör. 2 .srt veya 2 video) tek grupta
+# birleşir. Altyazının Telegram istemcisinde videoya otomatik bağlanması doğrulanmadı
+# (ürün vaadi değil); .srt/.vtt auto'da doküman olarak gider.
+if [ "$ALBUM" = "1" ]; then
+  ALBUM_VIDEO="$TMP_WORK/tgapi_album_video_${TOKEN}.mp4"
+  ALBUM_SRT="$TMP_WORK/tgapi_album_altyazi_${TOKEN}.srt"
+  # 1 sn'lik küçük mp4 üret (ffmpeg varsa); yoksa iki küçük metin dosyasıyla dene.
+  if command -v ffmpeg >/dev/null 2>&1 && \
+     ffmpeg -hide_banner -loglevel error -y -f lavfi -i "color=c=black:s=160x120:d=1" \
+       -pix_fmt yuv420p -movflags +faststart "$ALBUM_VIDEO" >/dev/null 2>&1; then
+    ALBUM_ITEM1="$ALBUM_VIDEO"
+    ALBUM_EXPECT="grouped=false, grouped_id=null, result.groups 2 tek-öğeli koşu (video + belge ayrı mesajlar; tek job)"
+  else
+    echo "UYARI: ffmpeg yok/başarısız; video yerine küçük metin dosyası kullanılıyor (iki belge → grouped=true)." >&2
+    ALBUM_ITEM1="$TMP_WORK/tgapi_album_medya_${TOKEN}.txt"
+    printf 'TGAPI album ornek icerik %s\n' "$TOKEN" > "$ALBUM_ITEM1"
+    ALBUM_EXPECT="grouped=true, ortak grouped_id, result.groups tek koşu (iki belge aynı grupta; tek job)"
+  fi
+  printf '1\n00:00:00,000 --> 00:00:01,000\nTGAPI album altyazi ornegi %s\n' "$TOKEN" > "$ALBUM_SRT"
+  echo "-- öğeler: $(basename "$ALBUM_ITEM1") + $(basename "$ALBUM_SRT") → hedef: me (yeni mesajlar oluşur; Telegram'dan silme yok)"
+  ALBUM_BODY="$(python3 -c 'import json,sys
+print(json.dumps({"target":"me","items":[
+    {"file_path":sys.argv[1],"caption":"🎬 TGAPI album smoke","as":"auto"},
+    {"file_path":sys.argv[2],"caption":"","as":"auto"}]}))' "$ALBUM_ITEM1" "$ALBUM_SRT")"
+  echo "-- 9j-1) POST /v1/albums (2 öğe, target=me):"
+  ALBUM_RESP="$(api POST /v1/albums "$ALBUM_BODY")"
+  printf '%s' "$ALBUM_RESP" | pretty
+  ALBUM_ID="$(printf '%s' "$ALBUM_RESP" | job_id)"
+  if [ -n "$ALBUM_ID" ]; then
+    echo "-- bekle: GET /v1/jobs/$ALBUM_ID/wait?timeout_seconds=180"
+    api GET "/v1/jobs/$ALBUM_ID/wait?timeout_seconds=180" | pretty
+    echo "-- beklenti: status=done, count=2, $ALBUM_EXPECT; items[].subtitle (.srt için true) ve media_type kontrol edin"
+    echo "-- 9j-2) GET /v1/jobs?kind=album&limit=5:"
+    api GET "/v1/jobs?kind=album&limit=5" | pretty
+  fi
+else
+  echo "Albüm bölümü atlandı (opt-in): bash examples/curl_examples.sh --album"
+  echo "  Küçük video + .srt altyazı me'ye TEK albüm job'ı olarak gönderilir; ffmpeg varsa karışık sınıf →"
+  echo "  ayrı ardışık mesajlar (grouped=false, result.groups), ffmpeg yoksa iki belge → grouped=true; yeni mesajlar oluşur."
+fi
+
+# ---------------------------------------------------------------------------
+echo
 echo "### 10) Hata zarfı örnekleri"
 show_err "10a) Anahtarsız istek → 401 UNAUTHORIZED:" "$BASE/v1/accounts"
 show_err "10b) Yanlış anahtar → 401 UNAUTHORIZED:" "$BASE/v1/accounts" -H 'X-API-Key: yanlis-anahtar'
@@ -474,7 +576,7 @@ echo "### 10c) Yeni özellik hata zarfı örnekleri — salt okunur"
 show_err "10j) Arama: q boş → 422 VALIDATION_ERROR:" \
   "$BASE/v1/search?q=" -H "X-API-Key: $API_KEY"
 show_err "10k) Arama: forum olmayan sohbet + topic → 400 NOT_A_FORUM:" \
-  "$BASE/v1/search?q=test&chat=-1001234567002&topic=5" -H "X-API-Key: $API_KEY"
+  "$BASE/v1/search?q=test&chat=-1004394009245&topic=5" -H "X-API-Key: $API_KEY"
 show_err "10l) Arama: topic chat'siz → 422 VALIDATION_ERROR:" \
   "$BASE/v1/search?q=test&topic=5" -H "X-API-Key: $API_KEY"
 show_err "10m) Precheck: olmayan dosya → 400 FILE_NOT_FOUND:" \
@@ -498,15 +600,40 @@ show_err "10r) İndirme: geçersiz link → 400 LINK_INVALID:" \
 show_err "10s) İndirme: izin dışı dest_dir → 403 PATH_NOT_ALLOWED / 400 DEST_INVALID:" \
   -X POST "$BASE/v1/downloads" -H "X-API-Key: $API_KEY" \
   -H 'Content-Type: application/json' -d '{"chat":"me","message_id":444,"dest_dir":"/etc/tgapi_dl_ornek"}'
+show_err "10t) İletme: kaynak yok → 422 VALIDATION_ERROR:" \
+  -X POST "$BASE/v1/forward" -H "X-API-Key: $API_KEY" \
+  -H 'Content-Type: application/json' -d '{"target":"me"}'
+show_err "10u) İletme: geçersiz link → 400 LINK_INVALID:" \
+  -X POST "$BASE/v1/forward" -H "X-API-Key: $API_KEY" \
+  -H 'Content-Type: application/json' -d '{"message_link":"https://example.com/x","target":"me"}'
+show_err "10v) İletme: drop_media_captions hide_author'sız → 422 VALIDATION_ERROR:" \
+  -X POST "$BASE/v1/forward" -H "X-API-Key: $API_KEY" \
+  -H 'Content-Type: application/json' -d '{"chat":"me","message_id":480,"target":"me","drop_media_captions":true}'
+show_err "10w) İletme: target yok → 422 VALIDATION_ERROR:" \
+  -X POST "$BASE/v1/forward" -H "X-API-Key: $API_KEY" \
+  -H 'Content-Type: application/json' -d '{"chat":"me","message_id":480}'
+show_err "10x) Albüm: items boş → 422 VALIDATION_ERROR (mesaj gönderilmez):" \
+  -X POST "$BASE/v1/albums" -H "X-API-Key: $API_KEY" \
+  -H 'Content-Type: application/json' -d '{"target":"me","items":[]}'
+show_err "10y) Albüm: 11 öğe → 422 VALIDATION_ERROR (max 10):" \
+  -X POST "$BASE/v1/albums" -H "X-API-Key: $API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d "$(python3 -c 'import json; print(json.dumps({"target":"me","items":[{"file_path":f"/tmp/x{i}.bin"} for i in range(11)]}))')"
+show_err "10z) Albüm: target yok → 422 VALIDATION_ERROR:" \
+  -X POST "$BASE/v1/albums" -H "X-API-Key: $API_KEY" \
+  -H 'Content-Type: application/json' -d '{"items":[{"file_path":"/tmp/x.bin"}]}'
+show_err "10aa) Albüm: dry_run alanı (bilinmeyen alan) → 422 VALIDATION_ERROR:" \
+  -X POST "$BASE/v1/albums" -H "X-API-Key: $API_KEY" \
+  -H 'Content-Type: application/json' -d '{"target":"me","dry_run":true,"items":[{"file_path":"/tmp/x.bin"}]}'
 
 echo
 echo "### 10b) Topic hata zarfı örnekleri — salt okunur"
 show_err "10g) Forum olmayan sohbet (me) → 400 NOT_A_FORUM:" \
   "$BASE/v1/chats/me/topics" -H "X-API-Key: $API_KEY"
 show_err "10h) Olmayan forum konusu → 404 TOPIC_NOT_FOUND:" \
-  "$BASE/v1/chats/-1001234567001/topics/999999" -H "X-API-Key: $API_KEY"
+  "$BASE/v1/chats/-1003930719892/topics/999999" -H "X-API-Key: $API_KEY"
 show_err "10i) Forum olmayan sohbet + topic filtresi → 400 NOT_A_FORUM:" \
-  "$BASE/v1/messages?chat=-1001234567002&topic=5" -H "X-API-Key: $API_KEY"
+  "$BASE/v1/messages?chat=-1004394009245&topic=5" -H "X-API-Key: $API_KEY"
 
 # ---------------------------------------------------------------------------
 # GERÇEK GÖNDERİM BÖLÜMLERİ — yalnızca `--send` ile çalışır; hedef daima `me`
@@ -521,7 +648,7 @@ if [ "$SEND" != "1" ]; then
   echo "    Çalıştırmak için: bash examples/curl_examples.sh --send"
   echo
   echo "Güvenli örnekler tamamlandı. Gerçek gönderim yapılmadı."
-  echo "Opt-in: --download (me'deki küçük dosyayı /tmp'ye indir), --sse (dry-run job + curl -N), --webhook (test + tetikleme; alıcı gerekir)."
+  echo "Opt-in: --download (me'deki küçük dosyayı /tmp'ye indir), --forward (me'deki mesajı me'ye forward et), --album (video + .srt me'ye tek job; ffmpeg varsa karışık sınıf → ayrı ardışık mesajlar, grouped=false; ffmpeg yoksa iki belge → grouped=true), --sse (dry-run job + curl -N), --webhook (test + tetikleme; alıcı gerekir)."
   exit 0
 fi
 
