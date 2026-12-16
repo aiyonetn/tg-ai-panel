@@ -21,6 +21,7 @@ from telethon import TelegramClient, errors
 
 from ..config.settings import Config, VERSION  # noqa: F401 (VERSION ileride kullanılabilir)
 from ..domain.errors import ApiError, JobCanceled
+from .chat_admin import ChatAdminMixin
 from .reading import ReadingMixin
 from .sending import SendingMixin
 
@@ -60,7 +61,7 @@ class _AccountState:
     me: Any | None = None
 
 
-class TelegramManager(SendingMixin, ReadingMixin):
+class TelegramManager(SendingMixin, ReadingMixin, ChatAdminMixin):
     """Hesap tanımları + lazy Telethon bağlantıları + güvenli Telegram işlemleri."""
 
     def __init__(self, config: Config) -> None:
