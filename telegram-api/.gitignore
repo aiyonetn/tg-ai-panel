@@ -3,6 +3,9 @@ data/
 .env
 .env.*
 !.env.example
+**/*.env
+config/telegram.env
+config/*.env
 config/accounts.json
 *.session
 __pycache__/

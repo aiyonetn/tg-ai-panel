@@ -439,6 +439,116 @@ curl -s http://127.0.0.1:8099/v1/health | jq '{status: .data.status, aes: .data.
 
 ---
 
+## Docker ile çalıştırma (opsiyonel alternatif)
+
+Yerel kurulum (`install.sh` + `run.sh`) aynen geçerlidir. Docker, aynı
+uygulamayı `ffmpeg`/`ffprobe` dahil ayrı bir image içinde, host'ta Python/venv
+gerekmeden çalıştırır. Dosyalar repo kökündedir: `Dockerfile`, `compose.yaml`,
+`.dockerignore`, `docker.sh` (Compose sarmalayıcısı).
+
+**Ön koşullar:** Docker Engine + Compose v2 (`docker compose version`).
+
+`bash docker.sh <compose args...>` repo kökünden çalışır, volume dizinlerini
+oluşturur, Docker'ın rootless olup olmadığını algılar (`docker info --format
+'{{json .SecurityOptions}}'` içinde `rootless`) ve container kullanıcısını
+ayarlar:
+
+- **Rootless Docker:** `TGAPI_UID=0 TGAPI_GID=0` (container root host
+  kullanıcısına map olur; host bind-mount dizinlerine yazabilir).
+- **Rootful Docker:** `TGAPI_UID=$(id -u) TGAPI_GID=$(id -g)`.
+- Önceden set edilmiş `TGAPI_UID` / `TGAPI_GID` değerleri korunur.
+- Doğrudan `docker compose` kullanacaksanız bu değişkenleri kendiniz export
+  edin (rootless: `TGAPI_UID=0 TGAPI_GID=0`; rootful:
+  `TGAPI_UID=$(id -u) TGAPI_GID=$(id -g)`); compose varsayılanı non-root
+  `1000:1000`'dir (image `USER`'ı ile aynı).
+
+### 1) Hazırlık (repo kökünden)
+
+```bash
+# .env yoksa: install.sh oluşturur ya da elle kopyalayın; TGAPI_API_KEY'i düzenleyin
+cp -n telegram-api/.env.example telegram-api/.env
+
+# Volume dizinleri: docker.sh otomatik mkdir -p yapar (data/sessions, config, files, downloads);
+# elle de oluşturabilirsiniz. Host'ta rootful Docker + uid 1000 dışı kullanıcı varsa
+# dizinlerin container kullanıcısına yazılabilir olması gerekir (docker.sh rootful'da
+# sizin uid/gid'inizi kullanır).
+```
+
+- **Telegram API bilgileri:** `telegram-api/config/telegram.env` (container'da
+  `/config/telegram.env`) `TG_API_ID` / `TG_API_HASH` içermelidir; örn.
+  `cp ~/telegram-user/.env telegram-api/config/telegram.env` + `chmod 600`.
+  Alternatif: aynı değerleri `telegram-api/.env`'e ekleyin (gerçek ortam
+  değişkeni dosyayı ezer).
+- **Hesaplar:** `telegram-api/config/accounts.json` (örnek:
+  `config/accounts.example.json`). `session` yolları **container yolları**
+  olmalıdır: `/data/sessions/<ad>` (host'ta `telegram-api/data/sessions/<ad>`).
+  Mevcut session dosyasını oraya kopyalayın (`chmod 600`); aynı session'ı host
+  `run.sh` süreciyle aynı anda açmayın.
+- `.env`, `config/telegram.env`, session dosyaları ve `config/accounts.json`
+  image'a **girmez** (`.dockerignore` dışlar; compose bunları volume olarak
+  bağlar). `config/telegram.env` git'e de girmez (`.gitignore`).
+
+### 2) Başlatma, izleme, durdurma
+
+```bash
+bash docker.sh up -d --build
+bash docker.sh logs -f api
+bash docker.sh ps                      # healthcheck: healthy
+curl -s http://127.0.0.1:8099/v1/health | python3 -m json.tool
+# Doküman: http://127.0.0.1:8099/docs  (/openapi.json)
+bash docker.sh down                    # SIGTERM ile temiz kapanış (stop_grace_period: 30s)
+```
+
+`bash docker.sh --help` kısa kullanımı yazar. Doğrudan `docker compose`
+kullanıyorsanız rootless'ta `TGAPI_UID=0 TGAPI_GID=0 docker compose up -d
+--build`, rootful'da `TGAPI_UID=$(id -u) TGAPI_GID=$(id -g) docker compose
+up -d --build` (rootless olmayan, uid 1000 kullanıcıda varsayılan yeterlidir).
+Image `USER`'ı her durumda non-root uid/gid 1000'dir; rootless Docker'da
+container uid 0 host kullanıcısına map olduğundan bu hosttaki bind-mount
+yazma izniyle uyumludur.
+
+Image: `python:3.10-slim` + `ffmpeg`, non-root uid/gid 1000 (`tgapi`),
+`uvicorn tgapi.main:app --host 0.0.0.0 --port 8099 --workers 1` (tek worker
+zorunlu). Compose ayarları: host portu yalnız `127.0.0.1:8099`, container içi
+`0.0.0.0`; `init: true`, `restart: unless-stopped`, `cap_drop: ALL`,
+`no-new-privileges:true`; healthcheck Python stdlib `urllib` ile
+`http://127.0.0.1:8099/v1/health`. Container içi ortam değerleri:
+`TGAPI_HOST=0.0.0.0`, `TGAPI_PORT=8099`, `TGAPI_DATA_DIR=/data`,
+`TGAPI_ACCOUNTS_FILE=/config/accounts.json`,
+`TGAPI_ALLOWED_ROOTS=/files:/downloads`, `TGAPI_ENV_FILE=/config/telegram.env`.
+
+### 3) Volume'lar ve path sözleşmesi
+
+| Host (repo kökü) | Container | İçerik |
+|---|---|---|
+| `./telegram-api/data` | `/data` | SQLite (`/data/tgapi.sqlite3`), log, tmp; session'lar `/data/sessions/...` |
+| `./telegram-api/config` | `/config` | `accounts.json` (manuel düzenlenir; hesap ekle/kaldırma uçları entegre edildiğinde API tarafından da güncellenir), `telegram.env` |
+| `./telegram-api/files` | `/files` | yüklenecek dosyalar (izinli kök) |
+| `./telegram-api/downloads` | `/downloads` | indirilen dosyalar (izinli kök) |
+
+- API'ye gelen `file_path`, `thumbnail` ve `dest_dir` değerleri **container
+  yollarıdır**: `/files/...`, `/downloads/...` (izinli kökler
+  `/files:/downloads`). Host'taki `telegram-api/files/bolum.mp4` karşılığı
+  `/files/bolum.mp4`'tür; `/downloads` altına inen dosya host'ta
+  `telegram-api/downloads` altında görünür. Host yolları (`/home/...`) API'ye
+  gönderilmez; `PATH_NOT_ALLOWED` döner.
+- `accounts.json` `session` yolları container yolları olmalıdır:
+  `/data/sessions/<ad>`. Başka bir host dizinini izinli kök yapmak için ek
+  volume bağlayıp `TGAPI_ALLOWED_ROOTS`'u güncelleyin.
+- Host'taki CLI/MCP `http://127.0.0.1:8099`'a bağlanır; dosya argümanlarında
+  yine container yollarını (`/files/...`, `/downloads/...`) gönderir.
+- CLI/MCP'yi container içinde çalıştırmak (`.env`'deki `TGAPI_API_KEY`
+  compose `env_file` ile gelir; `TGAPI_URL` varsayılanı container içinde de
+  `http://127.0.0.1:8099`):
+
+```bash
+bash docker.sh exec -T api python -m clients.tgapi_client health
+bash docker.sh exec -T api python -m clients.tgapi_client upload --path /files/bolum.mp4 --target me
+bash docker.sh exec -T api python -m clients.tgapi_mcp --help
+```
+
+---
+
 ## Güvenlik
 
 - **Yalnızca localhost:** varsayılan `TGAPI_HOST=127.0.0.1`. Sunucuyu

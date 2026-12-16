@@ -60,6 +60,23 @@ bash run.sh                       # http://127.0.0.1:8099  (/docs, /openapi.json
 
 `bash install.sh` yalnızca eksik parçaları kurar; önizleme için `bash install.sh --dry-run`, seçenekler için `--help`. `telegram-api/.env` yoksa taşınabilir değerlerle `.env.example`'dan kopyalanır (`chmod 600`) ve düzenlenecek alanlar (`TGAPI_API_KEY` vb.) yazdırılır; `TG_API_ID`/`TG_API_HASH` `.env` alanı değildir, `TGAPI_ENV_FILE` yolundaki dosyadan (varsayılan `~/telegram-user/.env`) veya gerçek ortam değişkenlerinden okunur. `telegram-api/config/accounts.json` oluşturulmaz — `config/accounts.example.json` örneğine göre gerçek session yollarıyla siz oluşturun. Kök `Makefile` hedefleri: `make install`, `make run`, `make unit`, `make snapshot`.
 
+### Docker ile çalıştırma (opsiyonel)
+
+Yerel kurulum (`install.sh` + `run.sh`) aynen geçerlidir; Docker opsiyonel bir alternatiftir (`Dockerfile`, `compose.yaml`, `.dockerignore`). Repo kökünden:
+
+```bash
+# .env yoksa: install.sh oluşturur ya da elle kopyalayın; TGAPI_API_KEY'i düzenleyin
+cp -n telegram-api/.env.example telegram-api/.env
+# telegram-api/config/accounts.json (session: /data/sessions/...) ve isteğe bağlı config/telegram.env hazırlayın
+# Volume dizinlerini ve UID/GID seçimini docker.sh otomatik yapar:
+bash docker.sh up -d --build
+bash docker.sh logs -f api
+curl -s http://127.0.0.1:8099/v1/health | python3 -m json.tool   # http://127.0.0.1:8099/docs
+bash docker.sh down
+```
+
+`docker.sh` rootless Docker'ı algılar (`TGAPI_UID=0 TGAPI_GID=0`; container root host kullanıcısına map olur) ya da rootful'da `TGAPI_UID=$(id -u) TGAPI_GID=$(id -g)` kullanır; önceden set edilmiş değerleri korur. Doğrudan `docker compose` kullanıyorsanız bu değişkenleri kendiniz export edin (rootless: `TGAPI_UID=0 TGAPI_GID=0`). Image varsayılanı non-root uid/gid 1000'dir; `ffmpeg`/`ffprobe` dahildir, uvicorn tek worker'dır; host portu yalnız `127.0.0.1:8099`'a bağlanır. `.env`, `config/telegram.env`, session dosyaları ve `config/accounts.json` image'a girmez (volume). Path sözleşmesi: API'de `file_path`/`thumbnail`/`dest_dir` ve `accounts.json` session yolları container yollarıdır (`/files/...`, `/downloads/...`, `/data/sessions/...`). Ayrıntılar, volume tablosu ve `bash docker.sh exec -T api python -m clients.tgapi_client ...` örneği için [`telegram-api/README.md`](telegram-api/README.md#docker-ile-çalıştırma-opsiyonel-alternatif).
+
 **Stremio tetikleme (webhook):** `POST /v1/webhooks` ile alıcı URL'ni `events:["job.done"]` + `secret` ile kaydet; iş bitince `X-TGAI-Signature: sha256=<HMAC(secret, raw body)>` başlıklı POST gider (gövde `{event, delivery_id, created_at, job}`; job içinde `result.document`, `verification`, `file_sha256`). `examples/webhook/webhook_receiver.py` yerel alıcı + HMAC doğrulama + Stremio örneği içerir; ayrıntı ve curl örnekleri `telegram-api/README.md` "Olaylar: Webhook & SSE" bölümünde.
 
 ### Doğrulama (16.12.2026)
