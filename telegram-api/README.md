@@ -20,9 +20,10 @@ kolayca kullanabileceği yerel bir REST/JSON API.** v0.1.0
   `POST /v1/messages/delete`** (geri alınamaz; varsayılan `revoke:true`), yerel
   dosya yolu, tek süreç/global `server.lock`, hesap başına tek eşzamanlı iş,
   2 GiB / 4 GiB sınırları. Ayrıntı: [Sınırlar](#sınırlar-v01).
-- **Web arayüzü (panel):** şu an **yoktur / kapsam dışıdır**; ürün adı TG AI Panel
-  kalır, kullanım REST/OpenAPI + CLI + MCP üzerindendir. Tarayıcıdan dosya
-  yükleme de yoktur (dosyalar sunucudaki yerel yoldan verilir).
+- **Web arayüzü:** kalıcı panel **yoktur / kapsam dışıdır**; yalnızca ilk kurulum
+  için tek seferlik yerel `/setup` ekranı vardır (aşağıda "İlk kurulum web ekranı").
+  Ürün adı TG AI Panel kalır, günlük kullanım REST/OpenAPI + CLI + MCP üzerindendir.
+  Tarayıcıdan dosya yükleme yoktur (dosyalar sunucudaki yerel yoldan verilir).
 - **Bu sürümdeki yeni yetenekler:** [arama](#arama-search) (`GET /v1/search`),
   [mükerrer ön kontrol](#mükerrer-ön-kontrol-precheck) (`/v1/uploads/precheck`
   + `precheck:true`), [indirme](#indirme-downloads) (`POST /v1/downloads`),
@@ -322,6 +323,20 @@ Doküman `http://127.0.0.1:8099/docs`, API anahtarı `.env`'deki `TGAPI_API_KEY`
 (boşsa `data/api_key`), CLI kontrolü
 `cd telegram-api && .venv/bin/python -m clients.tgapi_client --help`.
 
+### İlk kurulum web ekranı (`/setup`)
+
+Hesap yoksa (`accounts.json` boş/eksik) veya `data/setup_token` varsa sunucu
+lifespan başında tek seferlik bir token üretir ve loga **bir kez**
+`http://127.0.0.1:8099/setup?token=<token>` yazar; linki tarayıcıda açın.
+Ekran sırasıyla Telegram API ID/API Hash (ve isteğe bağlı API anahtarı),
+hesap + telefon, kod/2FA veya QR ile giriş ve başarı ekranını (API anahtarı
+kopyalama, `/docs`) gösterir. Kurulum tamamlanınca `data/setup_token` silinir ve
+`/setup` kapanır; yeniden başlatmada da kapalı kalır (hesaplar artık tanımlıdır).
+Mevcut hesaplar varken token dosyası yoksa setup kapalıdır (`/setup` `/docs`'a
+yönlendirir) ve `/docs` etkilenmez. Token yalnızca bu linkte/log satırında
+görünür; health/OpenAPI'ye sızmaz. Docker'da linki `bash docker.sh logs -f api`
+çıktısında bulabilirsiniz.
+
 ### Bu makinede (hazır)
 
 `telegram-api/.venv` zaten kurulu (Python 3.10; fastapi, uvicorn, telethon
@@ -556,7 +571,7 @@ cp -n telegram-api/.env.example telegram-api/.env
 
 ```bash
 bash docker.sh up -d --build
-bash docker.sh logs -f api
+bash docker.sh logs -f api             # ilk kurulumda /setup?token=... linki burada bir kez yazılır
 bash docker.sh ps                      # healthcheck: healthy
 curl -s http://127.0.0.1:8099/v1/health | python3 -m json.tool
 # Doküman: http://127.0.0.1:8099/docs  (/openapi.json)

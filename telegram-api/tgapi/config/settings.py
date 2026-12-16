@@ -16,6 +16,15 @@ from .env import parse_env_file
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 APP_ENV_FILE = PROJECT_ROOT / ".env"
 VERSION = "0.1.0"
+API_KEY_PLACEHOLDER = "tgapi_CHANGE_ME_ORNEK_ANAHTAR"
+
+
+def _usable_api_key(raw: str | None) -> str:
+    """Boş veya örnek placeholder API anahtarını yok sayar."""
+    value = (raw or "").strip()
+    if not value or value == API_KEY_PLACEHOLDER:
+        return ""
+    return value
 
 
 def _resolve_path(raw: str, base: Path) -> Path:
@@ -72,10 +81,20 @@ def load_config() -> Config:
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / "tmp").mkdir(parents=True, exist_ok=True)
 
-    # API anahtarı: env/.env > data/api_key > üret (data/api_key'e yaz).
-    api_key = (get("TGAPI_API_KEY", "") or "").strip()
+    env_file = Path(get("TGAPI_ENV_FILE", str(Path.home() / "telegram-user" / ".env")) or "").expanduser()
+    tg_env = parse_env_file(env_file)
+
+    # API anahtarı: gerçek env/.env (boş/placeholder hariç) > TGAPI_ENV_FILE > data/api_key > üret.
+    env_key = _usable_api_key(env.get("TGAPI_API_KEY")) or _usable_api_key(file_vals.get("TGAPI_API_KEY"))
+    tg_env_key = _usable_api_key(tg_env.get("TGAPI_API_KEY"))
+    api_key = ""
     api_key_source = "env"
-    if not api_key:
+    if env_key:
+        api_key = env_key
+    elif tg_env_key:
+        api_key = tg_env_key
+        api_key_source = "env_file"
+    else:
         key_file = data_dir / "api_key"
         if key_file.is_file():
             api_key = key_file.read_text(encoding="utf-8").strip()
@@ -96,7 +115,6 @@ def load_config() -> Config:
         get("TGAPI_ACCOUNTS_FILE", "config/accounts.json") or "config/accounts.json",
         PROJECT_ROOT,
     )
-    env_file = Path(get("TGAPI_ENV_FILE", str(Path.home() / "telegram-user" / ".env")) or "").expanduser()
 
     raw_roots = get("TGAPI_ALLOWED_ROOTS", "~") or "~"
     roots: list[Path] = []
@@ -121,7 +139,6 @@ def load_config() -> Config:
     max_flood_wait = max(max_flood_wait, 0)
 
     # Telegram API kimlik bilgileri: gerçek env > TGAPI_ENV_FILE.
-    tg_env = parse_env_file(env_file)
     tg_api_id = (env.get("TG_API_ID") or tg_env.get("TG_API_ID") or "").strip()
     tg_api_hash = (env.get("TG_API_HASH") or tg_env.get("TG_API_HASH") or "").strip()
 
