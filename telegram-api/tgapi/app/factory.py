@@ -18,6 +18,7 @@ from ..events.dispatcher import WebhookDispatcher
 from ..persistence.database import Database
 from ..persistence.repositories import Repositories
 from ..security import request_ids
+from ..security.locks import FileLock, LockBusyError
 from ..telegram.manager import TelegramManager
 from ..uploads.engine import aes_backend
 from ..workers.worker import JobWorker
@@ -55,30 +56,51 @@ def _configure_logging() -> None:
 # --------------------------------------------------------------------------- yaşam döngüsü
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Uygulama başlangıcı: config (gerekirse), DB, manager, worker, restart kurtarma; kapanışta temiz durdurma."""
+    """Uygulama başlangıcı: sunucu kilidi, config, DB, manager, worker, kurtarma; kapanışta temizlik."""
     _configure_logging()
     config: Config | None = app.state.config
     if config is None:
         config = load_config()
         app.state.config = config
-    database = Database(config.data_dir / "tgapi.sqlite3")
-    database.init()
-    repos = Repositories(database)
-    manager = TelegramManager(config)
-    dispatcher = WebhookDispatcher(repos.webhooks, repos.deliveries, repos.jobs)
-    worker = JobWorker(
-        config,
-        repos.jobs,
-        repos.upload_hashes,
-        manager,
-        on_job_terminal=dispatcher.notify_job_terminal,
-    )
-    app.state.repos = repos
-    app.state.manager = manager
-    app.state.worker = worker
-    app.state.dispatcher = dispatcher
-    app.state.started_at = time.time()
     try:
+        config.data_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise RuntimeError(f"Veri dizini oluşturulamadı: {config.data_dir}: {exc}") from exc
+
+    # Global sunucu kilidi: aynı data_dir için ikinci instance başlamaz.
+    server_lock = FileLock(config.data_dir / "server.lock", description=f"server:{config.data_dir}")
+    try:
+        server_lock.acquire()
+    except LockBusyError as exc:
+        logger.error("SERVER_ALREADY_RUNNING: %s", config.data_dir)
+        raise RuntimeError(
+            f"SERVER_ALREADY_RUNNING: Bu veri dizini için sunucu zaten çalışıyor: {config.data_dir}"
+        ) from exc
+    app.state.server_lock = server_lock
+
+    database: Database | None = None
+    repos: Repositories | None = None
+    manager: TelegramManager | None = None
+    dispatcher: WebhookDispatcher | None = None
+    worker: JobWorker | None = None
+    try:
+        database = Database(config.data_dir / "tgapi.sqlite3")
+        database.init()
+        repos = Repositories(database)
+        manager = TelegramManager(config)
+        dispatcher = WebhookDispatcher(repos.webhooks, repos.deliveries, repos.jobs)
+        worker = JobWorker(
+            config,
+            repos.jobs,
+            repos.upload_hashes,
+            manager,
+            on_job_terminal=dispatcher.notify_job_terminal,
+        )
+        app.state.repos = repos
+        app.state.manager = manager
+        app.state.worker = worker
+        app.state.dispatcher = dispatcher
+        app.state.started_at = time.time()
         recovery = repos.jobs.recover_on_startup()
         if recovery["recovered"]:
             logger.warning(
@@ -98,23 +120,31 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         logger.info("Kapanış başladı: worker durduruluyor...")
-        try:
-            await worker.stop()
-        except Exception:  # noqa: BLE001
-            logger.exception("Worker durdurulurken hata")
-        try:
-            await dispatcher.stop()
-        except Exception:  # noqa: BLE001
-            logger.exception("Webhook dispatcher durdurulurken hata")
-        try:
-            await manager.close_all()
-        except Exception:  # noqa: BLE001
-            logger.exception("Telegram istemcileri kapatılırken hata")
-        database.close()
+        if worker is not None:
+            try:
+                await worker.stop()
+            except Exception:  # noqa: BLE001
+                logger.exception("Worker durdurulurken hata")
+        if dispatcher is not None:
+            try:
+                await dispatcher.stop()
+            except Exception:  # noqa: BLE001
+                logger.exception("Webhook dispatcher durdurulurken hata")
+        if manager is not None:
+            try:
+                await manager.close_all()
+            except Exception:  # noqa: BLE001
+                logger.exception("Telegram istemcileri kapatılırken hata")
+        if database is not None:
+            database.close()
         app.state.worker = None
         app.state.manager = None
         app.state.dispatcher = None
         app.state.repos = None
+        try:
+            server_lock.release()
+        finally:
+            app.state.server_lock = None
         logger.info("Kapanış tamamlandı.")
 
 
@@ -134,7 +164,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         lifespan=lifespan,
         openapi_tags=[
             {"name": "health", "description": "Anahtarsız sağlık kontrolü"},
-            {"name": "accounts", "description": "Hesap listesi ve profil"},
+            {"name": "accounts", "description": "Hesap listesi, profil, yaşam döngüsü (ekle/kaldır), login/2FA/QR, logout ve canlı durum"},
             {"name": "uploads", "description": "Dosya yükleme job'ları"},
             {"name": "messages", "description": "Metin mesajı job'ları ve mesaj listeleme"},
             {"name": "jobs", "description": "Job durumu, bekleme, iptal, retry"},
@@ -152,6 +182,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     app.state.manager = None
     app.state.worker = None
     app.state.dispatcher = None
+    app.state.server_lock = None
     app.state.started_at = time.time()
 
     register_exception_handlers(app, logger)
