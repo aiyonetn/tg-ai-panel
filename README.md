@@ -28,7 +28,7 @@ AI ajanlarının ve insanların Telegram hesabıyla **yüksek hızlı dosya yük
 - QA raporları: [`QA-RAPORU.md`](telegram-api/tests/reports/QA-RAPORU.md) (çekirdek), [`QA-TOPICS-RAPORU.md`](telegram-api/tests/reports/QA-TOPICS-RAPORU.md), [`QA-FEATURES-RAPORU.md`](telegram-api/tests/reports/QA-FEATURES-RAPORU.md)
 - Notlar: [`FEATURES_NOTES.md`](telegram-api/docs/notes/FEATURES_NOTES.md) · [`TOPICS_NOTES.md`](telegram-api/docs/notes/TOPICS_NOTES.md) · [`ROOT_DOGRULAMA.md`](telegram-api/docs/notes/ROOT_DOGRULAMA.md)
 
-### Neler var? (40 path / 46 işlem, 14 MCP aracı)
+### Neler var? (40 path / 46 işlem, 46 MCP aracı)
 
 | Alan | Uçlar / yetenek |
 |---|---|
@@ -41,11 +41,19 @@ AI ajanlarının ve insanların Telegram hesabıyla **yüksek hızlı dosya yük
 | **Ham medya bilgisi** | `GET /v1/messages` ve upload sonucu `document` / `verification`: `duration`, `width`, `height`; `file_sha256` |
 | **İndirme** | `POST /v1/downloads` (`message_link` veya `chat`+`message_id`, `dest_dir`); `kind=download`, `downloading`; `.part` + atomik taşıma; otomatik sonek; sha256 |
 | **Olaylar** | Webhook: `POST/GET /v1/webhooks`, `GET/PATCH /v1/webhooks/{id}`, `POST .../test`, `GET .../deliveries`; `job.done`/`job.failed`/`job.canceled`; HMAC-SHA256; 3 deneme (1 sn, 5 sn); SSE: `GET /v1/jobs/{id}/events` |
-| **AI yüzeyi** | `clients.tgapi_client` (CLI: `search`, `precheck`, `download`, `forward`, `album`, `webhook`, `events`, `topics`, ...), `clients.tgapi_mcp` (14 araç; `tg_forward`, `tg_send_album` dahil), `/docs`, `/openapi.json`, `llms.txt`, `examples/` |
+| **AI yüzeyi** | `clients.tgapi_client` (CLI: `search`, `precheck`, `download`, `forward`, `album`, `webhook`, `events`, `topics`, ...), `clients.tgapi_mcp` (**46 araç**: mevcut 14 + hesap 9, mesaj 3, toplu forward 1, chat admin 9, job 4, webhook 6), `/docs`, `/openapi.json`, `llms.txt`, `examples/` |
 | **Hesap oturumu** | `POST /v1/accounts`, `POST /v1/accounts/{account}/remove`, `GET .../status`, `POST .../login/send-code` (phone_code_hash yanıtta dönmez), `POST .../login/verify` (2FA), `POST .../login/qr/start`, `GET .../login/qr/{login_id}`, `POST .../logout`; yeni session'lar `<data_dir>/sessions/` altında; default hesap kaldırılamaz; login cooldown/TTL; kaldırma temizliği sürerken aynı id ile yeniden ekleme `ACCOUNT_BUSY`; global server/session lock |
 | **Mesaj eylemleri** | `POST /v1/messages/edit`, `POST /v1/messages/delete` (`revoke`, varsayılan true), `POST /v1/messages/react` (RGI emoji doğrulaması; `emoji:null`/boş → reaction temizleme) — senkron 200; HTTP `DELETE` metodu yok |
 | **Sohbet yönetimi** | `POST /v1/chats/join`, `POST /v1/chats/leave`, `GET /v1/chats/{chat}/participants`, `POST /v1/chats/{chat}/invite`, `POST /v1/chats/{chat}/pin` (`unpin`); forum konu create/edit; `me` hedefi admin uçlarında desteklenmez |
 | **Hesaplar / okuma** | `GET /v1/accounts`, `/accounts/{id}`, `/chats`, `/chats/{chat}`, `/messages`; `X-API-Key` / Bearer; hata zarfı |
+
+**MCP araçları (46):** mevcut 14 (`tg_health`, `tg_list_accounts`, `tg_upload_file`, `tg_send_message`, `tg_get_job`, `tg_wait_job`, `tg_list_chats`, `tg_get_messages`, `tg_list_topics`, `tg_search`, `tg_precheck_upload`, `tg_download`, `tg_forward`, `tg_send_album`) + yeni 32:
+- **Hesap (9):** `tg_get_account`, `tg_add_account`, `tg_remove_account`, `tg_account_status`, `tg_login_send_code`, `tg_login_verify`, `tg_login_qr_start`, `tg_login_qr_status`, `tg_logout`
+- **Mesaj (3):** `tg_edit_message`, `tg_delete_message`, `tg_react_message`
+- **Forward (1):** `tg_bulk_forward`
+- **Chat admin (9):** `tg_get_chat`, `tg_join_chat`, `tg_leave_chat`, `tg_list_participants`, `tg_create_invite`, `tg_create_topic`, `tg_get_topic`, `tg_update_topic`, `tg_pin_message`
+- **Job (4):** `tg_list_jobs`, `tg_cancel_job`, `tg_retry_job`, `tg_job_events`
+- **Webhook (6):** `tg_list_webhooks`, `tg_create_webhook`, `tg_get_webhook`, `tg_update_webhook`, `tg_test_webhook`, `tg_list_webhook_deliveries`
 
 **Silme:** HTTP `DELETE` metodu/uçları yoktur; ancak Telegram mesaj silme artık istemli olarak `POST /v1/messages/delete` ile vardır (geri alınamaz; varsayılan `revoke:true`, kanal/süper grupta Telethon `revoke` semantiği). Webhook silme ucu yoktur; `PATCH enabled:false` ile kapatılır. Test ve örnek akışları bilinçli olarak mesaj silmez.
 
@@ -89,9 +97,9 @@ bash docker.sh down
 
 ### Doğrulama (16.12.2026)
 
-- **Güncel anlık görüntü (16.12.2026, Wave 1 + setup-web sonrası):** toplam collected **816** = **452 unit** + **364 integration**; `.venv/bin/python -m pytest -q -m unit` → **452 passed, 364 deselected, 0 skip**. Tam integration suite bu turda **yeniden koşulmadı** (canlı Telegram gerektiren testler çalıştırılmadı); `pytest --collect-only` ile 452 unit + 364 integration doğrulandı. OpenAPI snapshot testi `tests/integration/api/test_api_openapi_snapshot.py` izole alt süreçte `docs/openapi.json` eşitliğini doğrular.
-- **Tarihsel (albüm/önceki turlar):** toplam collected **565** = **200 unit** + **365 integration** (`tests/reports/QA-ALBUM-RAPORU.md` §7 tarihsel anlık görüntüsü); `task-8` hedefli birleşik koşu **427 passed, 1 skipped** (`tests/logs/album_fixup_final.log`; tam integration değil), feature eki **358 passed, 1 skipped**, topic eki **260 passed, 1 skipped**; tek skip sunucu restart testi (QA sunucuyu durdurmaz; restart kurtarma backend'de ayrı portta doğrulandı).
-- `examples/mcp/mcp_test.py`: **62/62** (14 araç); `examples/webhook/webhook_receiver.py --self-test`: **14/14**; root: canlı OpenAPI = `docs/openapi.json` (**40 path / 46 işlem**), HTTP `DELETE` metodu yok (mesaj silme `POST /v1/messages/delete`), `/panel` 404.
+- **Güncel anlık görüntü (16.12.2026, Wave 1 + setup-web + MCP sonrası):** toplam collected **955** = **561 unit** + **394 integration**; `.venv/bin/python -m pytest -q -m unit` → **561 passed, 394 deselected, 0 skip**. Tam integration suite bu turda **yeniden koşulmadı** (canlı Telegram gerektiren testler çalıştırılmadı); `pytest --collect-only` ile 561 unit + 394 integration doğrulandı. OpenAPI snapshot testi `tests/integration/api/test_api_openapi_snapshot.py` izole alt süreçte `docs/openapi.json` eşitliğini doğrular; MCP `tools/list` **46 araç**.
+- **Tarihsel (önceki turlar):** Wave 1 + setup-web anlık görüntüsü **816** = **452 unit** + **364 integration**; albüm turu **565** = **200 unit** + **365 integration** (`tests/reports/QA-ALBUM-RAPORU.md` §7 tarihsel anlık görüntüsü); `task-8` hedefli birleşik koşu **427 passed, 1 skipped** (`tests/logs/album_fixup_final.log`; tam integration değil), feature eki **358 passed, 1 skipped**, topic eki **260 passed, 1 skipped**; tek skip sunucu restart testi (QA sunucuyu durdurmaz; restart kurtarma backend'de ayrı portta doğrulandı).
+- `examples/mcp/mcp_test.py`: **68/68** (46 araç); `examples/webhook/webhook_receiver.py --self-test`: **14/14**; root: canlı OpenAPI = `docs/openapi.json` (**40 path / 46 işlem**), HTTP `DELETE` metodu yok (mesaj silme `POST /v1/messages/delete`), `/panel` 404.
 - Webhook uçtan uca: HMAC doğrulandı, 500→200 retry (aynı `delivery_id`), `job.failed` olayı, `account`/`events`/`enabled` filtreleri, restart'ta pending devam; SSE `job` → `end` (`done`/`failed`/`canceled`/`timeout`).
 - İndirme: `me`'deki 2048 B dosya → 2048 B + sha256; ikinci indirme `(1)` soneki; 130 MB link başlat+iptal → `.part`/hedef kalmadı.
 - Test mesajları (silinmedi): `me`'de **444–479** (eski) + **480–484** (feature eki) + forward **485–492** (backend 485–489, QA 490–492) + albüm **493–507** (backend 493–502, QA 503–507) + forward regresyon **508–510**. Gruplara hiç mesaj gönderilmedi; `a` hesabı kullanılmadı. Test webhook kayıtları `enabled:false` olarak DB'de durur (58 kayıt; DELETE ucu yok).

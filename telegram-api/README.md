@@ -34,7 +34,7 @@ kolayca kullanabileceği yerel bir REST/JSON API.** v0.1.0
   (`duration`/`width`/`height`) ve **Wave 1**: [hesap/oturum](#wave-1-hesap-oturumu-mesaj-eylemleri-sohbet-yönetimi-toplu-forward)
   (ekle/kaldır/status/login/QR/logout), mesaj düzenle/sil/react, sohbet
   join/leave/participants/invite/pin + forum konu create/edit. Uçlar son
-  durumda **40 yol / 46 HTTP işlemi** (önceki batch 24/27), MCP araçları **14**.
+  durumda **40 yol / 46 HTTP işlemi** (önceki batch 24/27), MCP araçları **46**.
 
 İçindekiler: [Özellikler](#özellikler) · [Mimari](#mimari) · [Kurulum](#kurulum) ·
 [Yapılandırma](#yapılandırma) · [Çalıştırma](#çalıştırma) · [Güvenlik](#güvenlik) ·
@@ -148,8 +148,10 @@ kolayca kullanabileceği yerel bir REST/JSON API.** v0.1.0
 - **Olaylar (webhook & SSE):** job terminal duruma geçince (`done`/`failed`/
   `canceled`, dry-run dahil) eşleşen webhook'lara HMAC-SHA256 imzalı POST
   (en fazla 3 deneme, at-least-once); `GET /v1/jobs/{id}/events` ile SSE akışı
-  (`event: job`, `event: end`). Webhook'lar REST iledir (MCP aracı yok, DELETE
-  ucu yok; devre dışı bırakma `enabled:false`). Ayrıntı:
+  (`event: job`, `event: end`). Webhook'lar REST iledir; MCP araçları da vardır
+  (`tg_list_webhooks`, `tg_create_webhook`, `tg_get_webhook`, `tg_update_webhook`,
+  `tg_test_webhook`, `tg_list_webhook_deliveries`) ve SSE için `tg_job_events`;
+  HTTP `DELETE` ucu yoktur; devre dışı bırakma `enabled:false`. Ayrıntı:
   [Olaylar: Webhook & SSE](#olaylar-webhook--sse).
 - **Yanıt (reply):** `POST /v1/messages` ve `POST /v1/uploads` gövdesine
   `reply_to_message_id` ile belirli mesaja yanıt (forum'da `topic` ile birlikte
@@ -168,7 +170,9 @@ kolayca kullanabileceği yerel bir REST/JSON API.** v0.1.0
   `docs/AI_KULLANIM.md`, stdlib Python istemcisi + CLI (`clients.tgapi_client`;
   `python -m clients.tgapi_client`, `search`, `precheck`, `download`, `forward`,
   `album`, `webhook`, `events` dahil), MCP stdio
-  sunucusu (`clients.tgapi_mcp`; `python -m clients.tgapi_mcp`, **14 araç**).
+  sunucusu (`clients.tgapi_mcp`; `python -m clients.tgapi_mcp`, **46 araç**;
+  hesap/oturum, mesaj eylemleri, toplu forward, chat admin, job ve webhook
+  kategorileriyle).
 - **Güvenlik:** yalnızca `127.0.0.1`; API anahtarı (`X-API-Key` / Bearer,
   `compare_digest`); izinli kök dizinleri (`TGAPI_ALLOWED_ROOTS`) + path
   çözümleme; API anahtarı/session/telefon/`phone_code_hash`/şifre sırrı
@@ -186,7 +190,7 @@ kolayca kullanabileceği yerel bir REST/JSON API.** v0.1.0
 ```
                          ┌───────────────────────────────────────────────┐
   AI ajanı / MCP istemci │  clients.tgapi_mcp  (python -m clients.tgapi_mcp)│
-  (DSH, Claude, Cursor)  │  stdio, JSON-RPC 2.0, stdlib; 14 araç          │
+  (DSH, Claude, Cursor)  │  stdio, JSON-RPC 2.0, stdlib; 46 araç          │
                          │  tg_health · tg_list_accounts · tg_upload_file │
                          │  tg_send_message · tg_get_job · tg_wait_job    │
                          │  tg_list_chats · tg_get_messages · tg_list_topics │
@@ -1176,7 +1180,7 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/chats/-1003930719892/topics/999999
 - Gruplara mesaj **GÖNDERİLMEZ**; `me` forum değildir; `a` hesabı kullanılmaz;
   HTTP `DELETE` yoktur ve bu testler mesaj silmez (silme yalnız bilinçli
   `POST /v1/messages/delete`).
-- Doğrulama: `.venv/bin/python examples/mcp/mcp_test.py` (**62 kontrol**; 14 araç +
+- Doğrulama: `.venv/bin/python examples/mcp/mcp_test.py` (**68 kontrol**; 46 araç +
   topic/arama/precheck okuma + `NOT_A_FORUM`/`VALIDATION_ERROR` hata yolları)
   ve `examples/curl/curl_examples.sh` (salt okunur topic/arama/precheck bölümleri).
 
@@ -1251,7 +1255,7 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/search?q=TGAPI&chat=me&limit=3" | 
 ```
 
 ```jsonc
-// MCP — tg_search (salt okunur; 14 araçtan biri)
+// MCP — tg_search (salt okunur; 46 araçtan biri)
 {"name": "tg_search", "arguments": {"q": "Regular Show", "limit": 2}}
 {"name": "tg_search", "arguments": {"q": "Eileen", "chat": "-1003930719892", "topic": 180, "limit": 5}}
 // → isError:false, data: {query, scope, items:[{chat, message}], count}
@@ -1898,7 +1902,7 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/jobs/JOB_ID/wait?timeout_seconds=1
 Job'lar terminal duruma geçtiğinde (`done`, `failed`, `canceled`; **dry-run
 dahil**, `kind=upload|send_message|download|forward|album`) olay üretilir. İki tüketim yolu
 vardır: **webhook** (push; REST uçları) ve **SSE** (pull/akış). Webhook'lar
-için **MCP aracı yoktur** (REST/curl/Python); SSE için `python -m clients.tgapi_client events`
+için MCP webhook araçları vardır (`tg_list_webhooks`, `tg_create_webhook`, `tg_get_webhook`, `tg_update_webhook`, `tg_test_webhook`, `tg_list_webhook_deliveries`); SSE için `tg_job_events` veya `python -m clients.tgapi_client events`
 ve `curl -N` kullanılabilir.
 
 ### Webhook uçları (REST; DELETE yok)
@@ -1968,7 +1972,7 @@ curl -s -X POST "$B/v1/webhooks/wh_.../test" -H "X-API-Key: $TGAPI_API_KEY" | py
 ```
 
 ```bash
-# CLI — webhook REST komutları (MCP aracı yok)
+# CLI — webhook REST komutları (MCP webhook araçları da var)
 .venv/bin/python -m clients.tgapi_client webhook list
 .venv/bin/python -m clients.tgapi_client webhook create --hook-url http://127.0.0.1:8765/hook \
   --events job.done --events job.failed --secret 'en-az-8-karakterlik-sir' --disabled
@@ -2399,7 +2403,7 @@ TGAPI_URL=http://127.0.0.1:8099 TGAPI_API_KEY="$(grep '^TGAPI_API_KEY=' .env | c
 | `initialize` | İstemcinin `protocolVersion` değerini **yankılar**; yoksa `"2024-11-05"`. `capabilities.tools`, `serverInfo {name:"tg-ai-panel", version:"0.1.0"}`, `instructions` döner. |
 | `notifications/initialized` | Bildirim; **yanıt yok**. (Tüm bildirimler yanıtsızdır.) |
 | `ping` | `{}` döner. |
-| `tools/list` | 14 araç + JSON Schema girdileri. |
+| `tools/list` | 46 araç + JSON Schema girdileri. |
 | `tools/call` | `{content:[{type:"text", text:"<JSON>"}], isError: bool}`. Bilinmeyen araç/eksik argüman → `isError:true` + açıklayıcı JSON. |
 | `resources/list`, `resources/templates/list`, `prompts/list` | Boş listeler (istemci uyumluluğu). |
 | Bilinmeyen metot | JSON-RPC `-32601`; geçersiz JSON `-32700`; geçersiz istek `-32600`. |
@@ -2446,8 +2450,27 @@ doküman; altyazının istemcide videoya otomatik bağlanması doğrulanmadı). 
 doğrulaması: `items` yok/boş/>10, öğede `file_path` yok/boş, `target` boş →
 `isError:true` + `VALIDATION_ERROR` (HTTP'ye gitmez); `wait_seconds>0` iken job
 `failed` olsa bile `isError:false` döner.
-**Webhook'lar için MCP aracı yoktur** (REST: `webhook` CLI/curl/Python);
-SSE için `python -m clients.tgapi_client events` / `curl -N` kullanılır. Topic ayrıntıları:
+**MCP araçları (toplam 46):** mevcut 14 (`tg_health`, `tg_list_accounts`,
+`tg_upload_file`, `tg_send_message`, `tg_get_job`, `tg_wait_job`,
+`tg_list_chats`, `tg_get_messages`, `tg_list_topics`, `tg_search`,
+`tg_precheck_upload`, `tg_download`, `tg_forward`, `tg_send_album`) + yeni 32:
+- **Hesap (9):** `tg_get_account`, `tg_add_account`, `tg_remove_account`,
+  `tg_account_status`, `tg_login_send_code`, `tg_login_verify`,
+  `tg_login_qr_start`, `tg_login_qr_status`, `tg_logout`
+- **Mesaj (3):** `tg_edit_message`, `tg_delete_message`, `tg_react_message`
+- **Forward (1):** `tg_bulk_forward`
+- **Chat admin (9):** `tg_get_chat`, `tg_join_chat`, `tg_leave_chat`,
+  `tg_list_participants`, `tg_create_invite`, `tg_create_topic`,
+  `tg_get_topic`, `tg_update_topic`, `tg_pin_message`
+- **Job (4):** `tg_list_jobs`, `tg_cancel_job`, `tg_retry_job`,
+  `tg_job_events`
+- **Webhook (6):** `tg_list_webhooks`, `tg_create_webhook`, `tg_get_webhook`,
+  `tg_update_webhook`, `tg_test_webhook`, `tg_list_webhook_deliveries`
+
+Webhook MCP araçları (`tg_list_webhooks`, `tg_create_webhook`, `tg_get_webhook`,
+`tg_update_webhook`, `tg_test_webhook`, `tg_list_webhook_deliveries`) ve SSE
+için `tg_job_events` mevcuttur; CLI alternatifi `python -m clients.tgapi_client webhook/events`
+veya `curl -N` kullanılır. Topic ayrıntıları:
 [Forum konuları (topics)](#forum-konuları-topics); yeni akışlar:
 [Arama](#arama-search), [Mükerrer ön kontrol](#mükerrer-ön-kontrol-precheck),
 [İndirme](#indirme-downloads), [İletme](#iletme-forward), [Albüm](#albüm-albums),
@@ -2515,8 +2538,8 @@ MCP'yi desteklemeyen bir istemci için alternatifler: REST (`/openapi.json`),
 CLI (`python -m clients.tgapi_client --json`) veya `llms.txt`.
 
 **Test:** `TGAPI_MCP_TEST_VERBOSE=1 .venv/bin/python examples/mcp/mcp_test.py`
-(**62 kontrol**: initialize/protocolVersion yankısı, bildirime yanıt olmaması,
-ping, tools/list **14 araç** şeması (`tg_search`, `tg_precheck_upload`,
+(**68 kontrol**: initialize/protocolVersion yankısı, bildirime yanıt olmaması,
+ping, tools/list **46 araç** şeması (`tg_search`, `tg_precheck_upload`,
 `tg_download`, `tg_forward`, `tg_send_album`, `precheck`/`reply_to_message_id` dahil), tg_health, salt okunur
 topic okuma (`tg_list_topics` + `tg_get_messages(topic=...)`), salt okunur
 arama (global + chat+topic, msg 256; boş `q` → `VALIDATION_ERROR`),
@@ -2565,7 +2588,7 @@ verilebilir. `/v1/health` anahtarsız çalışır.
 | `download (--message-link URL \| --chat SOHBET --message-id N) --dest-dir DIZIN [--filename AD] [--account H] [--idempotency-key K] [--wait [--wait-timeout SN]]` | İndirme job'ı (`POST /v1/downloads`; `kind=download`). Kaynak yok/çift → çıkış 2. `--wait` insan çıktısı: kaynak, dosya yolu, boyut, sha256, medya bilgisi, `size_ok`; `--json` zarf. `--wait-timeout` vars. 1800 sn |
 | `forward (--message-link URL \| --chat SOHBET --message-id N) --target HEDEF [--topic N] [--hide-author] [--drop-media-captions] [--account H] [--idempotency-key K] [--wait [--wait-timeout SN]]` | İletme job'ı (`POST /v1/forward`; `kind=forward`). Kaynak yok/çift, `--chat`/`--message-id` eksik veya `--drop-media-captions` `--hide-author`'sız → çıkış 2. `--wait` insan çıktısı: kaynak, hedef, gönderen, `hide_author`/`drop_media_captions`, doğrulama (`author_hidden`/`caption_dropped`) ve hata özeti; `--json` zarf. `--wait-timeout` vars. 600 sn |
 | `album --file YOL[::CAPTION] [--file ...] --target HEDEF [--topic N] [--reply-to MSG_ID] [--silent] [--part-size-kb 128\|256\|512] [--concurrency 1-32] [--account H] [--idempotency-key K] [--wait [--wait-timeout SN]]` | Albüm/çoklu dosya job'ı (`POST /v1/albums`; `kind=album`; 1..10 öğe tek job; aynı sınıf öğeler tek Telegram medya grubu, karışık sınıf video + `.srt` ayrı ardışık mesajlar `grouped=false`; `dry_run` yok). `--file` tekrarlıdır; değer `yol` veya `yol::caption` (caption içinde `::` yok). `--file`/`--target` eksik, >10 öğe, birden fazla `::` veya geçersiz `--concurrency`/`--topic`/`--reply-to` → çıkış 2 (HTTP isteği yok). `--wait` insan çıktısı: chat, `count`, `message_ids`, `grouped_id`, koşular (`groups`) ve öğe tablosu (dosya/message_id/boyut/tür/sha256) + hata özeti; `--json` zarf. `--wait-timeout` vars. 1800 sn |
-| `webhook list\|create\|get\|patch\|test\|deliveries ...` | Webhook REST uçları (MCP aracı yok; DELETE yok). `create --hook-url URL [--events OLAY]... [--secret SIR] [--account H] [--disabled]`; `patch ID [--hook-url URL] [--events OLAY]... [--secret SIR] [--account H] [--enabled\|--disabled]`; `test ID` gerçek POST atar; `deliveries ID [--limit N]`. `--url` API taban adresidir; webhook hedefi `--hook-url`'dur |
+| `webhook list\|create\|get\|patch\|test\|deliveries ...` | Webhook REST uçları (MCP webhook araçları da var; DELETE yok). `create --hook-url URL [--events OLAY]... [--secret SIR] [--account H] [--disabled]`; `patch ID [--hook-url URL] [--events OLAY]... [--secret SIR] [--account H] [--enabled\|--disabled]`; `test ID` gerçek POST atar; `deliveries ID [--limit N]`. `--url` API taban adresidir; webhook hedefi `--hook-url`'dur |
 | `events JOB_ID [--timeout-seconds 1-300]` | SSE akışı (`GET /v1/jobs/{id}/events`): `event:`/`data:` satırlarını ham yazar (`curl -N` gibi); `event: end` `status=done` ise çıkış 0, aksi 1; job yok/401 → API hatası (çıkış 1) |
 
 **Genel bayraklar:** `--json` (komuttan önce veya sonra), `--url URL`,
@@ -2693,7 +2716,7 @@ print(pre["exists"], pre["matches"][0]["reasons"])
 # final, timed_out, _ = wait_for_job(client, dl["id"], total_timeout=300)
 # print(final["status"], (final.get("result") or {}).get("path"))
 
-# Webhook'lar (REST; MCP aracı yok)
+# Webhook'lar (REST; MCP webhook araçları da var)
 print(client.webhooks()["count"])
 # hook = client.create_webhook({"url": "http://127.0.0.1:8765/hook",
 #                               "events": ["job.done"], "secret": "en-az-8-karakter"})
@@ -2858,7 +2881,7 @@ canlı durum, mesaj düzenleme/silme/reaction (`POST /v1/messages/{edit,delete,r
 sohbet yönetimi (join/leave/participants/invite/pin + forum konu create/edit),
 toplu forward (`POST /v1/forward/bulk`, 1..50), global server/session/accounts
 kilitleri + temizlik sırasında yeniden ekleme için `ACCOUNT_BUSY`. Uçlar **14 → 24 → 40 yol** (46 HTTP işlemi),
-MCP araçları **14**.
+MCP araçları **46**.
 
 Kalan plan (öncelik sırasına göre adaylar):
 
@@ -2935,7 +2958,7 @@ telegram-api/
 ├── llms.txt                   # AI/LLM için kısa özet + uçlar + dosya linkleri
 ├── clients/
 │   ├── tgapi_client/          # Stdlib Python istemcisi + CLI (`python -m clients.tgapi_client`; health, accounts, upload, send, job, wait, jobs, cancel, retry, chats, messages, topics, search, precheck, download, forward, album, webhook, events)
-│   └── tgapi_mcp/             # MCP stdio JSON-RPC 2.0 sunucusu (`python -m clients.tgapi_mcp`; 14 araç; stdlib; webhook MCP aracı yok)
+│   └── tgapi_mcp/             # MCP stdio JSON-RPC 2.0 sunucusu (`python -m clients.tgapi_mcp`; 46 araç; stdlib; webhook/SSE dahil)
 ├── docs/
 │   ├── AI_KULLANIM.md         # AI ajanı rehberi (akış, hata/retry, örnekler, prompt'lar)
 │   ├── openapi.json           # OpenAPI 3.1.0 şeması (GET /openapi.json'dan alınmış)
@@ -2945,7 +2968,7 @@ telegram-api/
 │   ├── curl/curl_examples.sh  # curl örnekleri (güvenli varsayılan; --download, --forward, --sse, --webhook, --send, --album opt-in)
 │   ├── python/python_client_demo.py  # İstemci kullanım demosu (salt okunur; --download-small, --dry-run-mb, --send-small)
 │   ├── webhook/webhook_receiver.py   # Yerel webhook alıcısı (HMAC-SHA256, retry, Stremio, --register, --self-test 14 kontrol)
-│   └── mcp/mcp_test.py        # MCP stdio duman testi (62 kontrol; initialize → tools/list 14 araç → tg_health → okuma → hata/şema)
+│   └── mcp/mcp_test.py        # MCP stdio duman testi (68 kontrol; initialize → tools/list 46 araç → tg_health → okuma → hata/şema)
 ├── .env.example               # Tüm ortam değişkenleri (örnek değerler; gerçek anahtar yok)
 ├── config/
 │   ├── accounts.example.json  # Örnek hesap yapılandırması (gerçek session yolu yok)
@@ -2994,21 +3017,22 @@ bu dizindeki [CONTRACT.md](CONTRACT.md)'dir.
 ## Katkı ve test
 
 - Sözleşme: [CONTRACT.md](CONTRACT.md) — çelişkide bu dosya ve sözleşme esastır.
-- Testler (api-qa): `tests/unit/test_unit_*.py` (`-m unit`, **452 birim test**),
+- Testler (api-qa): `tests/unit/test_unit_*.py` (`-m unit`, **561 birim test**),
   `tests/integration/api/test_api_*.py`, `tests/integration/mcp/test_mcp.py`
-  (toplam **816 collected** = **452 unit** + **364 integration**); komut:
+  (toplam **955 collected** = **561 unit** + **394 integration**); komut:
   `.venv/bin/python -m pytest -q` veya yalnız birim:
-  `.venv/bin/python -m pytest -q -m unit` (**452 passed, 364 deselected, 0 skip**).
+  `.venv/bin/python -m pytest -q -m unit` (**561 passed, 394 deselected, 0 skip**).
   Testler canlı sunucu (`127.0.0.1:8099`) bekler; `test` hesabı + `me` hedefi;
   HTTP `DELETE` yoktur ve test akışları bilinçli mesaj silmez (mesaj silme
   yalnız açık `POST /v1/messages/delete` çağrısı; geri alınamaz). Tam
   integration suite bu doğrulama turunda **yeniden koşulmadı** (canlı Telegram
-  gerektiren testler çalıştırılmadı). Önceki tarihsel anlık görüntü: **565
+  gerektiren testler çalıştırılmadı). Önceki tarihsel anlık görüntüler: **816
+  collected = 452 unit + 364 integration** (Wave 1 + setup-web turu) ve **565
   collected = 200 unit + 365 integration** (albüm turu; `QA-ALBUM-RAPORU.md`).
 - Doküman/istemci doğrulaması: `bash examples/curl/curl_examples.sh` (güvenli
   varsayılan; `--download`, `--forward`, `--sse`, `--webhook`, `--send`, `--album` opt-in),
   `.venv/bin/python examples/python/python_client_demo.py`,
-  `.venv/bin/python examples/mcp/mcp_test.py` (62 kontrol),
+  `.venv/bin/python examples/mcp/mcp_test.py` (68 kontrol),
   `.venv/bin/python examples/webhook/webhook_receiver.py --self-test` (14 kontrol),
   `curl -s .../openapi.json | jq .`, `python -m clients.tgapi_client --help` / `health` /
   `accounts` / dry-run upload, `python -m clients.tgapi_client search ...`,
