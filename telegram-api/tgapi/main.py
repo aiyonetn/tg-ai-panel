@@ -4,7 +4,8 @@ Uçlar (CONTRACT §4.4):
   GET  /v1/health (anahtarsız), GET /v1/accounts, GET /v1/accounts/{account},
   POST /v1/uploads, POST /v1/messages, GET /v1/jobs, GET /v1/jobs/{id},
   GET  /v1/jobs/{id}/wait, POST /v1/jobs/{id}/cancel, POST /v1/jobs/{id}/retry,
-  GET  /v1/chats, GET /v1/chats/{chat}, GET /v1/messages.
+  GET  /v1/chats, GET /v1/chats/{chat}, GET /v1/chats/{chat}/topics,
+  GET  /v1/chats/{chat}/topics/{topic_id}, GET /v1/messages (+ `topic` filtresi).
 Tüm yanıtlar `{ok, data, request_id}` / `{ok:false, error:{...}, request_id}` zarfındadır.
 """
 from __future__ import annotations
@@ -14,34 +15,36 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import time
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, FastAPI, Query, Request, Security
+from fastapi import APIRouter, Body, Depends, FastAPI, Path, Query, Request, Security
 from fastapi.encoders import jsonable_encoder
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import auth, models, upload_engine
+from . import auth, features, models, upload_engine
 from .config import VERSION, Config, load_config
 from .db import Database, default_progress, utc_now
 from .errors import (
     ALL_STATUSES,
+    TERMINAL_STATUSES,
     ApiError,
     error_envelope,
     ok_envelope,
     register_exception_handlers,
 )
-from .paths import resolve_allowed_path, validate_file_path, validate_thumbnail_path
+from .features import normalize_target
+from .paths import resolve_allowed_path, validate_dest_dir, validate_file_path, validate_thumbnail_path
 from .telegram_manager import TelegramManager
+from .webhooks import WebhookDispatcher, public_webhook
 from .worker import JobWorker
 
 logger = logging.getLogger("tgapi")
 
-_TARGET_NUMERIC = re.compile(r"^-?\d+$")
-_TARGET_USERNAME = re.compile(r"^@?[A-Za-z][A-Za-z0-9_]{2,31}$")
-_VALID_KINDS = ("upload", "send_message")
+_VALID_KINDS = ("upload", "send_message", "download")
 
 API_DESCRIPTION = """\
 Telegram kullanıcı hesabı için yüksek hızlı dosya yükleme + mesaj/sohbet yönetimi API'si.
@@ -97,21 +100,21 @@ def _request_hash(request_summary: dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def normalize_target(raw: str) -> str:
-    """Hedefi normalize eder: `me`, sayısal ID veya `@kullanıcıadı`; geçersizse `TARGET_INVALID`."""
+def _validate_webhook_account(manager: TelegramManager, raw: Any) -> str | None:
+    """Webhook `account` alanı: `None` = tüm hesaplar; bilinmeyen hesap 404 `ACCOUNT_UNKNOWN`."""
+    if raw is None:
+        return None
     value = str(raw).strip()
-    if value.lower() in ("me", "self"):
-        return "me"
-    if _TARGET_NUMERIC.match(value):
-        return str(int(value))
-    if _TARGET_USERNAME.match(value):
-        return value if value.startswith("@") else "@" + value
-    raise ApiError(
-        "TARGET_INVALID",
-        f"target biçimi geçersiz: {raw!r}. Sayısal ID (ör. -100...), @kullanıcıadı veya 'me' kullanın.",
-        400,
-        details={"field": "target"},
-    )
+    if not value:
+        raise ApiError("VALIDATION_ERROR", "account boş olamaz; `null` = tüm hesaplar.", 422, details={"field": "account"})
+    if not manager.is_known(value):
+        raise ApiError(
+            "ACCOUNT_UNKNOWN",
+            f"Bilinmeyen hesap: {value!r}. Tanımlı hesaplar: {', '.join(manager.account_ids())}",
+            404,
+            details={"accounts": manager.account_ids()},
+        )
+    return value
 
 
 def _normalize_upload(
@@ -129,9 +132,11 @@ def _normalize_upload(
     )
     target: str | None
     topic: int | None
+    reply_to_message_id: int | None
     if dry_run:
         target = None
         topic = None
+        reply_to_message_id = None
     else:
         target_raw = (body.target or "").strip()
         if not target_raw:
@@ -143,6 +148,7 @@ def _normalize_upload(
             )
         target = normalize_target(target_raw)
         topic = int(body.topic) if body.topic is not None else None
+        reply_to_message_id = int(body.reply_to_message_id) if body.reply_to_message_id is not None else None
 
     thumb_raw = str(body.thumbnail if body.thumbnail is not None else "auto").strip()
     explicit_thumb: str | None = None
@@ -161,6 +167,8 @@ def _normalize_upload(
         "file_path": str(resolved),
         "target": target,
         "topic": topic,
+        "reply_to_message_id": reply_to_message_id,
+        "precheck": bool(body.precheck),
         "caption": body.caption or "",
         "parse_mode": body.parse_mode,
         "as": body.as_mode,
@@ -182,10 +190,12 @@ async def lifespan(app: FastAPI):
     db = Database(config.data_dir / "tgapi.sqlite3")
     db.init()
     manager = TelegramManager(config)
-    worker = JobWorker(config, db, manager)
+    dispatcher = WebhookDispatcher(db)
+    worker = JobWorker(config, db, manager, on_job_terminal=dispatcher.notify_job_terminal)
     app.state.db = db
     app.state.manager = manager
     app.state.worker = worker
+    app.state.dispatcher = dispatcher
     app.state.started_at = time.time()
     try:
         recovery = db.recover_on_startup()
@@ -194,6 +204,7 @@ async def lifespan(app: FastAPI):
                 "Restart kurtarma: %d yarıda kalan job 'failed' + SERVER_RESTARTED yapıldı.",
                 recovery["recovered"],
             )
+        await dispatcher.start()
         worker.start()
         logger.info(
             "TG AI Panel v%s hazır | hesaplar=%s | varsayılan=%s | aes=%s | veri=%s",
@@ -211,12 +222,17 @@ async def lifespan(app: FastAPI):
         except Exception:  # noqa: BLE001
             logger.exception("Worker durdurulurken hata")
         try:
+            await dispatcher.stop()
+        except Exception:  # noqa: BLE001
+            logger.exception("Webhook dispatcher durdurulurken hata")
+        try:
             await manager.close_all()
         except Exception:  # noqa: BLE001
             logger.exception("Telegram istemcileri kapatılırken hata")
         db.close()
         app.state.worker = None
         app.state.manager = None
+        app.state.dispatcher = None
         app.state.db = None
         logger.info("Kapanış tamamlandı.")
 
@@ -239,12 +255,17 @@ def create_app(config: Config | None = None) -> FastAPI:
             {"name": "messages", "description": "Metin mesajı job'ları ve mesaj listeleme"},
             {"name": "jobs", "description": "Job durumu, bekleme, iptal, retry"},
             {"name": "chats", "description": "Sohbet/diyalog okuma"},
+            {"name": "search", "description": "Tüm sohbetlerde/sohbet içinde arama (salt okunur)"},
+            {"name": "downloads", "description": "Medya indirme job'ları"},
+            {"name": "webhooks", "description": "Webhook kayıtları, test ve teslimat geçmişi"},
+            {"name": "events", "description": "Job olayları için SSE akışı"},
         ],
     )
     app.state.config = cfg
     app.state.db = None
     app.state.manager = None
     app.state.worker = None
+    app.state.dispatcher = None
     app.state.started_at = time.time()
 
     register_exception_handlers(app, logger)
@@ -286,7 +307,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         counts = db.status_counts() if db is not None else {}
         jobs = {
             "queued": int(counts.get("queued", 0)),
-            "running": int(counts.get("running", 0) + counts.get("uploading", 0) + counts.get("sending", 0)),
+            "running": int(
+                counts.get("running", 0)
+                + counts.get("uploading", 0)
+                + counts.get("sending", 0)
+                + counts.get("downloading", 0)
+            ),
             "done": int(counts.get("done", 0)),
             "failed": int(counts.get("failed", 0)),
             "canceled": int(counts.get("canceled", 0)),
@@ -416,6 +442,35 @@ def create_app(config: Config | None = None) -> FastAPI:
         if not req["dry_run"]:
             await manager.resolve_entity(account, req["target"])
 
+        # 4b) `precheck:true` (§14.2): job oluşturmadan önce mükerrer kontrol; eşleşme → 409.
+        if req["precheck"] and not req["dry_run"]:
+            pre = await features.run_precheck(
+                config=config,
+                db=db,
+                manager=manager,
+                account=account,
+                target=str(req["target"]),
+                topic=req["topic"],
+                caption=str(req["caption"]),
+                file_path=str(req["file_path"]),
+                file_hash=None,
+                scan_limit=100,
+            )
+            if pre["matches"]:
+                raise ApiError(
+                    "DUPLICATE_UPLOAD",
+                    f"Mükerrer yükleme: {len(pre['matches'])} eşleşme bulundu (caption/size/name/hash); job oluşturulmadı.",
+                    409,
+                    retryable=False,
+                    details={
+                        "matches": pre["matches"],
+                        "scanned": pre["scanned"],
+                        "target": pre["target"],
+                        "topic": pre["topic"],
+                        "query": pre["query"],
+                    },
+                )
+
         # 5) Job'ı atomik oluştur (yarış durumunda idempotency tekrar uygulanır).
         progress = default_progress(size, part_count)
         job, replayed = db.create_or_get_job(
@@ -438,6 +493,38 @@ def create_app(config: Config | None = None) -> FastAPI:
             return _ok(request, db.public_job(job), status_code=200, headers={"X-Idempotent-Replay": "true"})
         worker.submit(job)
         return _ok(request, db.public_job(job), status_code=202)
+
+    @router.post(
+        "/uploads/precheck",
+        response_model=models.PrecheckEnvelope,
+        tags=["uploads"],
+        summary="Mükerrer yükleme ön kontrolü (senkron, salt okunur; job oluşturmaz, mesaj göndermez)",
+        responses=models.JOB_ERROR_RESPONSES,
+    )
+    async def precheck_upload(body: models.PrecheckRequest, request: Request) -> JSONResponse:
+        config, db, manager, _worker = _components(request)
+        account = manager.default_account if body.account is None else body.account.strip()
+        if not manager.is_known(account):
+            raise ApiError(
+                "ACCOUNT_UNKNOWN",
+                f"Bilinmeyen hesap: {account!r}. Tanımlı hesaplar: {', '.join(manager.account_ids())}",
+                404,
+                details={"accounts": manager.account_ids()},
+            )
+        target = normalize_target(body.target)
+        data = await features.run_precheck(
+            config=config,
+            db=db,
+            manager=manager,
+            account=account,
+            target=target,
+            topic=int(body.topic) if body.topic is not None else None,
+            caption=str(body.caption or ""),
+            file_path=body.file_path,
+            file_hash=body.hash,
+            scan_limit=int(body.scan_limit),
+        )
+        return _ok(request, data)
 
     # ------------------------------------------------------------------ messages (POST)
     @router.post(
@@ -467,6 +554,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             "target": target,
             "text": str(body.text),
             "topic": int(body.topic) if body.topic is not None else None,
+            "reply_to_message_id": int(body.reply_to_message_id) if body.reply_to_message_id is not None else None,
             "parse_mode": body.parse_mode,
             "silent": bool(body.silent),
         }
@@ -503,6 +591,113 @@ def create_app(config: Config | None = None) -> FastAPI:
         )
         if job is None:
             existing = db.find_idempotent(account, "send_message", key or "")
+            raise ApiError(
+                "IDEMPOTENCY_CONFLICT",
+                f"'{key}' idempotency anahtarı farklı bir istekle daha önce kullanılmış.",
+                409,
+                details={"idempotency_key": key, "existing_job_id": existing["id"] if existing else None},
+            )
+        if replayed:
+            return _ok(request, db.public_job(job), status_code=200, headers={"X-Idempotent-Replay": "true"})
+        worker.submit(job)
+        return _ok(request, db.public_job(job), status_code=202)
+
+    # ------------------------------------------------------------------ downloads (§15)
+    @router.post(
+        "/downloads",
+        status_code=202,
+        response_model=models.JobEnvelope,
+        tags=["downloads"],
+        summary="Medya indirme job'ı oluştur (202; idempotent replay 200; `kind=download`, durum `downloading`)",
+        responses={
+            200: {"model": models.JobEnvelope, "description": "Idempotent replay: mevcut job (X-Idempotent-Replay: true)"},
+            403: {"model": models.ErrorEnvelope, "description": "İzin verilmeyen yol (PATH_NOT_ALLOWED)"},
+            **models.JOB_ERROR_RESPONSES,
+        },
+    )
+    async def create_download(body: models.DownloadRequest, request: Request) -> JSONResponse:
+        config, db, manager, worker = _components(request)
+        account = manager.default_account if body.account is None else body.account.strip()
+        if not manager.is_known(account):
+            raise ApiError(
+                "ACCOUNT_UNKNOWN",
+                f"Bilinmeyen hesap: {account!r}. Tanımlı hesaplar: {', '.join(manager.account_ids())}",
+                404,
+                details={"accounts": manager.account_ids()},
+            )
+
+        link = (body.message_link or "").strip() or None
+        chat = (body.chat or "").strip() or None
+        msg_id = body.message_id
+        if link is not None and (chat is not None or msg_id is not None):
+            raise ApiError(
+                "VALIDATION_ERROR",
+                "Kaynak için ya `message_link` ya da `chat`+`message_id` verin; ikisi birlikte kullanılamaz.",
+                422,
+                details={"fields": ["message_link", "chat", "message_id"]},
+            )
+        source_topic: int | None = None
+        if link is None:
+            if chat is None and msg_id is None:
+                raise ApiError(
+                    "VALIDATION_ERROR",
+                    "Kaynak gerekli: `message_link` veya `chat`+`message_id`.",
+                    422,
+                    details={"fields": ["message_link", "chat", "message_id"]},
+                )
+            if chat is None:
+                raise ApiError("VALIDATION_ERROR", "`chat` zorunlu (`message_id` ile birlikte).", 422, details={"field": "chat"})
+            if msg_id is None:
+                raise ApiError("VALIDATION_ERROR", "`message_id` zorunlu (`chat` ile birlikte).", 422, details={"field": "message_id"})
+            chat_target = normalize_target(chat)
+            source_msg = int(msg_id)
+        else:
+            parsed = features.parse_message_link(link)
+            chat_target = parsed["chat"]
+            source_msg = int(parsed["message_id"])
+            source_topic = parsed["topic"]
+
+        dest_dir = validate_dest_dir(body.dest_dir, config.allowed_roots, create=True)
+        filename = features.validate_download_filename(body.filename)
+        req: dict[str, Any] = {
+            "account": account,
+            "message_link": link,
+            "chat": chat_target,
+            "message_id": source_msg,
+            "topic": source_topic,
+            "dest_dir": str(dest_dir),
+            "filename": filename,
+        }
+        req_hash = _request_hash(req)
+        key = body.idempotency_key
+
+        if key:
+            existing = db.find_idempotent(account, "download", key)
+            if existing is not None:
+                if existing["request_hash"] == req_hash:
+                    return _ok(
+                        request,
+                        db.public_job(existing),
+                        status_code=200,
+                        headers={"X-Idempotent-Replay": "true"},
+                    )
+                raise ApiError(
+                    "IDEMPOTENCY_CONFLICT",
+                    f"'{key}' idempotency anahtarı farklı bir istekle daha önce kullanılmış.",
+                    409,
+                    details={"idempotency_key": key, "existing_job_id": existing["id"]},
+                )
+
+        job, replayed = db.create_or_get_job(
+            kind="download",
+            account=account,
+            request=req,
+            request_hash=req_hash,
+            idempotency_key=key,
+            progress=default_progress(),
+        )
+        if job is None:
+            existing = db.find_idempotent(account, "download", key or "")
             raise ApiError(
                 "IDEMPOTENCY_CONFLICT",
                 f"'{key}' idempotency anahtarı farklı bir istekle daha önce kullanılmış.",
@@ -662,6 +857,44 @@ def create_app(config: Config | None = None) -> FastAPI:
         data = await manager.get_chat(account_id, chat)
         return _ok(request, data)
 
+    # ------------------------------------------------------------------ forum konuları (topic)
+    @router.get(
+        "/chats/{chat}/topics",
+        response_model=models.TopicsEnvelope,
+        tags=["chats"],
+        summary="Forum grubunun konularını listele (salt okunur; limit 1..100, vars. 50)",
+        responses=models.JOB_ERROR_RESPONSES,
+    )
+    async def list_topics(
+        chat: str,
+        request: Request,
+        account: str | None = Query(default=None, description="Hesap id'si; yoksa varsayılan hesap."),
+        limit: int = Query(default=50, ge=1, le=100, description="Konu sayısı (1..100)."),
+        q: str | None = Query(default=None, description="Konu başlığı araması; boşsa yok."),
+    ) -> JSONResponse:
+        _config, _db, manager, _worker = _components(request)
+        account_id = (account.strip() if account else "") or manager.default_account
+        data = await manager.get_forum_topics(account_id, chat, limit=limit, q=q)
+        return _ok(request, data)
+
+    @router.get(
+        "/chats/{chat}/topics/{topic_id}",
+        response_model=models.TopicDetailEnvelope,
+        tags=["chats"],
+        summary="Forum grubunda tek konuyu getir (salt okunur; topic_id >= 1)",
+        responses=models.JOB_ERROR_RESPONSES,
+    )
+    async def get_topic(
+        chat: str,
+        request: Request,
+        topic_id: int = Path(..., ge=1, description="Forum konusu (topic) ID'si; >= 1."),
+        account: str | None = Query(default=None, description="Hesap id'si; yoksa varsayılan hesap."),
+    ) -> JSONResponse:
+        _config, _db, manager, _worker = _components(request)
+        account_id = (account.strip() if account else "") or manager.default_account
+        data = await manager.get_forum_topic(account_id, chat, topic_id)
+        return _ok(request, data)
+
     # ------------------------------------------------------------------ messages (GET)
     @router.get(
         "/messages",
@@ -676,11 +909,264 @@ def create_app(config: Config | None = None) -> FastAPI:
         account: str | None = Query(default=None, description="Hesap id'si; yoksa varsayılan hesap."),
         limit: int = Query(default=20, ge=1, le=100),
         offset_id: int = Query(default=0, ge=0, description="Bu mesaj ID'sinden daha eski mesajlar."),
+        topic: int | None = Query(
+            default=None,
+            ge=1,
+            description="Forum konusu (topic) ID'si; verilirse yalnız o konunun mesajları döner (sohbet forum grubu olmalı).",
+        ),
     ) -> JSONResponse:
         _config, _db, manager, _worker = _components(request)
         account_id = (account.strip() if account else "") or manager.default_account
-        items = await manager.get_messages(account_id, chat, limit=limit, offset_id=offset_id)
+        items = await manager.get_messages(
+            account_id, chat, limit=limit, offset_id=offset_id, topic=topic
+        )
         return _ok(request, {"items": items, "count": len(items)})
+
+    # ------------------------------------------------------------------ arama (§13)
+    @router.get(
+        "/search",
+        response_model=models.SearchEnvelope,
+        tags=["search"],
+        summary="Mesaj ara: global (tüm sohbetler), sohbet içi veya forum konusu içi (salt okunur)",
+        responses=models.JOB_ERROR_RESPONSES,
+    )
+    async def search_messages(
+        request: Request,
+        q: str = Query(..., min_length=1, max_length=200, description="Arama metni (1..200 karakter; boş olamaz)."),
+        account: str | None = Query(default=None, description="Hesap id'si; yoksa varsayılan hesap."),
+        chat: str | None = Query(default=None, description="Sohbet: sayısal ID, @kullanıcıadı veya 'me'; yoksa tüm sohbetlerde (global) arama."),
+        topic: int | None = Query(default=None, ge=1, description="Forum konusu ID'si; yalnızca `chat` ile birlikte kullanılabilir."),
+        limit: int = Query(default=20, ge=1, le=100, description="Sonuç sayısı (1..100)."),
+        offset_id: int = Query(default=0, ge=0, description="Chat aramasında bu mesaj ID'sinden daha eski sonuçlar."),
+    ) -> JSONResponse:
+        _config, _db, manager, _worker = _components(request)
+        account_id = (account.strip() if account else "") or manager.default_account
+        query = q.strip()
+        if not query:
+            raise ApiError("VALIDATION_ERROR", "q boş olamaz (1..200 karakter).", 422, details={"field": "q"})
+        chat_target = (chat or "").strip() or None
+        if topic is not None and chat_target is None:
+            raise ApiError(
+                "VALIDATION_ERROR",
+                "`topic` yalnızca `chat` parametresiyle birlikte kullanılabilir.",
+                422,
+                details={"field": "topic"},
+            )
+        data = await manager.search_messages(
+            account_id,
+            query,
+            chat=chat_target,
+            topic=int(topic) if topic is not None else None,
+            limit=limit,
+            offset_id=offset_id,
+        )
+        return _ok(request, data)
+
+    # ------------------------------------------------------------------ webhooks (§16)
+    @router.post(
+        "/webhooks",
+        status_code=201,
+        response_model=models.WebhookCreateEnvelope,
+        tags=["webhooks"],
+        summary="Webhook kaydı oluştur (201; `secret` yalnız bu yanıtta düz döner; DELETE ucu yok)",
+        responses=models.JOB_ERROR_RESPONSES,
+    )
+    async def create_webhook(body: models.WebhookCreateRequest, request: Request) -> JSONResponse:
+        _config, db, manager, _worker = _components(request)
+        account = _validate_webhook_account(manager, body.account)
+        events = list(dict.fromkeys(body.events))
+        secret = body.secret if body.secret is not None else secrets.token_hex(24)
+        row = db.create_webhook(
+            url=body.url,
+            events=events,
+            account=account,
+            secret=secret,
+            enabled=bool(body.enabled),
+        )
+        return _ok(request, public_webhook(row, include_secret=True), status_code=201)
+
+    @router.get(
+        "/webhooks",
+        response_model=models.WebhookListEnvelope,
+        tags=["webhooks"],
+        summary="Webhook'ları listele (secret gizli; `secret_set: true`)",
+        responses=models.JOB_ERROR_RESPONSES,
+    )
+    async def list_webhooks(request: Request) -> JSONResponse:
+        _config, db, _manager, _worker = _components(request)
+        items = [public_webhook(row) for row in db.list_webhooks()]
+        return _ok(request, {"items": items, "count": len(items)})
+
+    @router.get(
+        "/webhooks/{webhook_id}",
+        response_model=models.WebhookEnvelope,
+        tags=["webhooks"],
+        summary="Tek webhook getir (secret gizli)",
+        responses=models.JOB_ERROR_RESPONSES,
+    )
+    async def get_webhook(webhook_id: str, request: Request) -> JSONResponse:
+        _config, db, _manager, _worker = _components(request)
+        row = db.get_webhook(webhook_id)
+        if row is None:
+            raise ApiError("NOT_FOUND", f"Webhook bulunamadı: {webhook_id}", 404, details={"webhook_id": webhook_id})
+        return _ok(request, public_webhook(row))
+
+    @router.patch(
+        "/webhooks/{webhook_id}",
+        response_model=models.WebhookEnvelope,
+        tags=["webhooks"],
+        summary="Webhook güncelle (url/events/secret/account/enabled; `enabled:false` = devre dışı; DELETE yok)",
+        responses=models.JOB_ERROR_RESPONSES,
+    )
+    async def update_webhook(webhook_id: str, body: models.WebhookUpdateRequest, request: Request) -> JSONResponse:
+        _config, db, manager, _worker = _components(request)
+        row = db.get_webhook(webhook_id)
+        if row is None:
+            raise ApiError("NOT_FOUND", f"Webhook bulunamadı: {webhook_id}", 404, details={"webhook_id": webhook_id})
+        fields = set(body.model_fields_set)
+        if not fields:
+            raise ApiError(
+                "VALIDATION_ERROR",
+                "PATCH gövdesinde en az bir alan olmalı: url, events, secret, account veya enabled.",
+                422,
+                details={"fields": ["url", "events", "secret", "account", "enabled"]},
+            )
+        updates: dict[str, Any] = {}
+        for field in fields:
+            value = getattr(body, field)
+            if field == "account":
+                updates["account"] = _validate_webhook_account(manager, value)
+                continue
+            if value is None:
+                raise ApiError(
+                    "VALIDATION_ERROR",
+                    f"`{field}` null olamaz.",
+                    422,
+                    details={"field": field},
+                )
+            if field == "events":
+                updates["events"] = list(dict.fromkeys(value))
+            elif field == "enabled":
+                updates["enabled"] = bool(value)
+            else:
+                updates[field] = value
+        updated = db.update_webhook(webhook_id, updates)
+        if updated is None:
+            raise ApiError("NOT_FOUND", f"Webhook bulunamadı: {webhook_id}", 404, details={"webhook_id": webhook_id})
+        return _ok(request, public_webhook(updated))
+
+    @router.post(
+        "/webhooks/{webhook_id}/test",
+        response_model=models.WebhookTestEnvelope,
+        tags=["webhooks"],
+        summary="Kayıtlı URL'ye `webhook.test` POST'u at (tek deneme, 5 sn timeout; başarısız olsa da 200 + `delivered:false`)",
+        responses=models.JOB_ERROR_RESPONSES,
+    )
+    async def test_webhook(webhook_id: str, request: Request) -> JSONResponse:
+        _config, db, _manager, _worker = _components(request)
+        row = db.get_webhook(webhook_id)
+        if row is None:
+            raise ApiError("NOT_FOUND", f"Webhook bulunamadı: {webhook_id}", 404, details={"webhook_id": webhook_id})
+        dispatcher = getattr(request.app.state, "dispatcher", None)
+        if dispatcher is None:
+            dispatcher = WebhookDispatcher(db)
+        data = await dispatcher.test_webhook(row)
+        return _ok(request, data)
+
+    @router.get(
+        "/webhooks/{webhook_id}/deliveries",
+        response_model=models.WebhookDeliveriesEnvelope,
+        tags=["webhooks"],
+        summary="Webhook teslimat geçmişi (yeni → eski; limit 1..100, vars. 20)",
+        responses=models.JOB_ERROR_RESPONSES,
+    )
+    async def list_webhook_deliveries(
+        webhook_id: str,
+        request: Request,
+        limit: int = Query(default=20, ge=1, le=100, description="Teslimat sayısı (1..100)."),
+    ) -> JSONResponse:
+        _config, db, _manager, _worker = _components(request)
+        row = db.get_webhook(webhook_id)
+        if row is None:
+            raise ApiError("NOT_FOUND", f"Webhook bulunamadı: {webhook_id}", 404, details={"webhook_id": webhook_id})
+        items = db.list_deliveries(webhook_id, limit=limit)
+        return _ok(request, {"items": items, "count": len(items)})
+
+    # ------------------------------------------------------------------ SSE (§16.3)
+    @router.get(
+        "/jobs/{job_id}/events",
+        tags=["events"],
+        summary="Job olaylarını SSE (`text/event-stream`) olarak izle: `event: job`, terminalde `event: end`, süre dolunca `event: timeout`, `: ping`",
+        response_class=StreamingResponse,
+        responses={
+            200: {
+                "description": (
+                    "SSE akışı. İlk olay hemen `event: job`; her değişimde `event: job`; terminal durumda son "
+                    "`event: job` + `event: end` (`{\"job_id\",\"status\"}`) ve akış kapanır; `timeout_seconds` "
+                    "dolunca `event: timeout`; ~10 sn'de bir `: ping` yorumu. Auth: `X-API-Key` veya Bearer başlığı."
+                ),
+                "content": {
+                    "text/event-stream": {
+                        "schema": {"type": "string"},
+                        "example": "event: job\ndata: {\"id\":\"job_...\",\"status\":\"done\",...}\n\nevent: end\ndata: {\"job_id\":\"job_...\",\"status\":\"done\"}\n\n",
+                    }
+                },
+            },
+            **{code: spec for code, spec in models.JOB_ERROR_RESPONSES.items()},
+        },
+    )
+    async def job_events(
+        job_id: str,
+        request: Request,
+        timeout_seconds: int = Query(default=120, ge=1, le=300, description="Akış süresi (1..300 sn; vars. 120)."),
+    ) -> StreamingResponse:
+        _config, db, _manager, _worker = _components(request)
+        initial = db.get_job(job_id)
+        if initial is None:
+            raise ApiError("NOT_FOUND", f"Job bulunamadı: {job_id}", 404, details={"job_id": job_id})
+
+        async def event_stream() -> Any:
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            last_ping = started
+            last_sig: str | None = None
+            current = db.get_job(job_id)
+            while current is not None:
+                public = db.public_job(current) or {}
+                public_json = json.dumps(public, ensure_ascii=False, separators=(",", ":"))
+                if public_json != last_sig:
+                    last_sig = public_json
+                    yield f"event: job\ndata: {public_json}\n\n"
+                    status = str(current.get("status") or "")
+                    if status in TERMINAL_STATUSES:
+                        end_json = json.dumps(
+                            {"job_id": job_id, "status": status}, ensure_ascii=False, separators=(",", ":")
+                        )
+                        yield f"event: end\ndata: {end_json}\n\n"
+                        return
+                now = loop.time()
+                elapsed = now - started
+                if elapsed >= timeout_seconds:
+                    timeout_json = json.dumps(
+                        {"job_id": job_id, "status": str(current.get("status") or "")},
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                    yield f"event: timeout\ndata: {timeout_json}\n\n"
+                    return
+                if now - last_ping >= 10.0:
+                    last_ping = now
+                    yield ": ping\n\n"
+                remaining = max(0.05, min(0.2, timeout_seconds - elapsed))
+                await asyncio.sleep(remaining)
+                current = db.get_job(job_id)
+
+        headers = {
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        }
+        return StreamingResponse(event_stream(), media_type="text/event-stream", headers=headers)
 
     app.include_router(router)
 

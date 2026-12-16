@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from telethon import TelegramClient, errors, utils
-from telethon.tl import types
+from telethon.tl import functions, types
 
 from .config import Config, VERSION  # noqa: F401 (VERSION ileride kullanılabilir)
 from .db import iso_utc
@@ -30,6 +30,7 @@ MAX_DIALOG_LIMIT = 100
 _NUMERIC_RE = re.compile(r"^-?\d+$")
 _VIDEO_ATTR_TYPES = (types.DocumentAttributeVideo,)
 _FILENAME_ATTR_TYPES = (types.DocumentAttributeFilename,)
+_AUDIO_ATTR_TYPES = (types.DocumentAttributeAudio,)
 
 
 def load_accounts(path: Path) -> tuple[str, dict[str, dict[str, Any]]]:
@@ -86,6 +87,94 @@ def reply_to_fields(message: Any) -> dict[str, int | None] | None:
     }
 
 
+def build_reply_to(topic: int | None, reply_to_message_id: int | None) -> Any:
+    """`reply_to` parametresini kurar (§12): yalnız topic → int; reply varsa `InputReplyToMessage`.
+
+    - `reply_to_message_id` + `topic`: `InputReplyToMessage(reply_to_msg_id=..., top_msg_id=topic)`
+    - yalnız `reply_to_message_id`: `InputReplyToMessage(reply_to_msg_id=..., top_msg_id=None)`
+    - yalnız `topic`: mevcut davranış (`reply_to=topic` int)
+    - ikisi de yoksa `None`.
+    """
+    if reply_to_message_id is not None:
+        return types.InputReplyToMessage(
+            reply_to_msg_id=int(reply_to_message_id),
+            top_msg_id=int(topic) if topic is not None else None,
+        )
+    if topic is not None:
+        return int(topic)
+    return None
+
+
+async def _extract_sent_message(client: Any, request: Any, result: Any, entity: Any) -> Any:
+    """Ham TL gönderim yanıtından `Message` nesnesini çıkarır (Telethon high-level ile aynı)."""
+    if isinstance(result, types.UpdateShortSentMessage):
+        peer = await client._get_peer(entity)
+        message = types.Message(
+            id=result.id,
+            peer_id=peer,
+            message=getattr(request, "message", None) or "",
+            date=result.date,
+            out=result.out,
+            media=getattr(result, "media", None),
+            entities=getattr(result, "entities", None),
+            reply_markup=getattr(request, "reply_markup", None),
+            ttl_period=getattr(result, "ttl_period", None),
+            reply_to=getattr(request, "reply_to", None),
+        )
+        message._finish_init(client, {}, entity)
+        return message
+    return client._get_response_message(request, result, entity)
+
+
+async def _send_uploaded_reply(
+    client: Any,
+    entity: Any,
+    input_file: Any,
+    *,
+    caption: str,
+    parse_mode: str | None,
+    topic: int | None,
+    reply_to_message_id: int,
+    attributes: list[Any] | None,
+    thumb: Any | None,
+    supports_streaming: bool,
+    force_document: bool,
+    silent: bool,
+) -> Any:
+    """Yüklenmiş dosyayı `InputReplyToMessage` ile gönderir (topic ile `top_msg_id`).
+
+    Telethon `send_file(reply_to=...)` yalnız int/Message kabul edip `top_msg_id`
+    kuramadığından ham `SendMediaRequest` kullanılır; medya dönüşümü Telethon'un
+    `_file_to_media` yardımcısıyla yapılır.
+    """
+    peer = await client.get_input_entity(entity)
+    parsed_caption, entities = await client._parse_message_text(caption or "", parse_mode)
+    _handle, media, _image = await client._file_to_media(
+        input_file,
+        force_document=bool(force_document),
+        attributes=list(attributes or []),
+        thumb=thumb,
+        supports_streaming=bool(supports_streaming),
+    )
+    if not media:
+        raise ValueError("Yüklenen dosya medyaya dönüştürülemedi")
+    reply = types.InputReplyToMessage(
+        reply_to_msg_id=int(reply_to_message_id),
+        top_msg_id=int(topic) if topic is not None else None,
+    )
+    request = functions.messages.SendMediaRequest(
+        peer=peer,
+        media=media,
+        message=parsed_caption or "",
+        entities=entities,
+        reply_to=reply,
+        silent=True if silent else None,
+        clear_draft=False,
+    )
+    result = await client(request)
+    return await _extract_sent_message(client, request, result, entity)
+
+
 def document_name(document: Any) -> str:
     """Dokümanın dosya adını (`DocumentAttributeFilename`) döner; yoksa boş string."""
     for attr in getattr(document, "attributes", None) or []:
@@ -96,18 +185,75 @@ def document_name(document: Any) -> str:
     return ""
 
 
+def media_document_of(message: Any) -> Any | None:
+    """Mesajın `Document` nesnesini döner (medya doküman değilse `None`)."""
+    media = getattr(message, "media", None)
+    if isinstance(media, types.MessageMediaDocument):
+        document = getattr(media, "document", None)
+        if isinstance(document, types.Document):
+            return document
+    return None
+
+
+def document_media_fields(document: Any) -> dict[str, Any]:
+    """Belge attribute'larından `{duration, width, height}` çıkarır (yoksa null).
+
+    Video: `DocumentAttributeVideo` (duration saniye, w/h); ses: `DocumentAttributeAudio.duration`.
+    """
+    duration: float | None = None
+    width: int | None = None
+    height: int | None = None
+    if document is None:
+        return {"duration": None, "width": None, "height": None}
+    attributes = getattr(document, "attributes", None) or []
+    for attr in attributes:
+        if isinstance(attr, _VIDEO_ATTR_TYPES):
+            raw_d = getattr(attr, "duration", None)
+            if raw_d is not None:
+                try:
+                    duration = float(raw_d)
+                except (TypeError, ValueError):
+                    duration = None
+            raw_w = getattr(attr, "w", None)
+            raw_h = getattr(attr, "h", None)
+            try:
+                if raw_w is not None:
+                    width = int(raw_w)
+                if raw_h is not None:
+                    height = int(raw_h)
+            except (TypeError, ValueError):
+                pass
+            break
+    if duration is None:
+        for attr in attributes:
+            if isinstance(attr, _AUDIO_ATTR_TYPES):
+                raw_d = getattr(attr, "duration", None)
+                if raw_d is not None:
+                    try:
+                        duration = float(raw_d)
+                    except (TypeError, ValueError):
+                        duration = None
+                break
+    return {"duration": duration, "width": width, "height": height}
+
+
 def document_info(document: Any) -> dict[str, Any] | None:
     """`result.document` alanı için güvenli doküman özeti."""
     if document is None:
         return None
     attributes = getattr(document, "attributes", None) or []
+    media_fields = document_media_fields(document)
     return {
         "id": int(getattr(document, "id", 0) or 0),
         "size": int(getattr(document, "size", 0) or 0),
         "mime_type": getattr(document, "mime_type", None) or "application/octet-stream",
+        "mime": getattr(document, "mime_type", None) or "application/octet-stream",
         "name": document_name(document),
         "has_video_attribute": any(isinstance(a, _VIDEO_ATTR_TYPES) for a in attributes),
         "has_thumbnail": bool(getattr(document, "thumbs", None)),
+        "duration": media_fields["duration"],
+        "width": media_fields["width"],
+        "height": media_fields["height"],
     }
 
 
@@ -128,6 +274,7 @@ def media_info(message: Any) -> dict[str, Any]:
         if isinstance(document, types.Document):
             is_video = any(isinstance(a, _VIDEO_ATTR_TYPES) for a in (getattr(document, "attributes", None) or []))
             mime = getattr(document, "mime_type", None) or "application/octet-stream"
+            media_fields = document_media_fields(document)
             return {
                 "type": "video" if is_video else "document",
                 "document": {
@@ -136,6 +283,10 @@ def media_info(message: Any) -> dict[str, Any]:
                     "name": document_name(document),
                     "mime": mime,
                     "mime_type": mime,
+                    "duration": media_fields["duration"],
+                    "width": media_fields["width"],
+                    "height": media_fields["height"],
+                    "has_video_attribute": bool(is_video),
                 },
                 "has_photo": False,
             }
@@ -157,6 +308,58 @@ def message_item(message: Any) -> dict[str, Any]:
         "reply_to": reply_to_fields(message),
         "media": media_info(message),
     }
+
+
+def is_forum_entity(entity: Any) -> bool:
+    """Sohbet forum grubu mu? (`entity.forum`; kanal/kullanıcıda alan yoksa `False`)."""
+    return bool(getattr(entity, "forum", False))
+
+
+def chat_profile(entity: Any) -> dict[str, Any]:
+    """Entity'yi `ChatProfile` sözlüğüne çevirir: `{id,title,type,username,is_forum}`."""
+    title = utils.get_display_name(entity) or getattr(entity, "title", None) or ""
+    return {
+        "id": int(utils.get_peer_id(entity)),
+        "title": str(title),
+        "type": chat_type(entity),
+        "username": getattr(entity, "username", None),
+        "is_forum": is_forum_entity(entity),
+    }
+
+
+def chat_brief(profile: dict[str, Any]) -> dict[str, Any]:
+    """Arama öğelerindeki sohbet özeti (`{id, title, type, username}`)."""
+    return {
+        "id": int(profile["id"]),
+        "title": str(profile.get("title") or ""),
+        "type": str(profile.get("type") or "user"),
+        "username": profile.get("username"),
+    }
+
+
+def topic_item(topic: Any) -> dict[str, Any]:
+    """`ForumTopic` nesnesini güvenli `TopicItem` sözlüğüne çevirir (`ForumTopicDeleted` için çağrılmaz)."""
+    return {
+        "id": int(getattr(topic, "id", 0) or 0),
+        "title": str(getattr(topic, "title", None) or ""),
+        "top_message": int(getattr(topic, "top_message", 0) or 0),
+        "unread_count": int(getattr(topic, "unread_count", 0) or 0),
+        "closed": bool(getattr(topic, "closed", False)),
+        "pinned": bool(getattr(topic, "pinned", False)),
+        "hidden": bool(getattr(topic, "hidden", False)),
+        "date": iso_utc(getattr(topic, "date", None)),
+        "icon_color": int(getattr(topic, "icon_color", 0) or 0),
+    }
+
+
+def _pick_topic(result: Any, topic_id: int) -> Any | None:
+    """`messages.ForumTopics` sonucundan verilen ID'li `ForumTopic`'i seçer; yoksa `None`."""
+    for topic in getattr(result, "topics", None) or []:
+        if isinstance(topic, types.ForumTopicDeleted):
+            continue
+        if int(getattr(topic, "id", 0) or 0) == int(topic_id):
+            return topic
+    return None
 
 
 class TelegramManager:
@@ -479,15 +682,20 @@ class TelegramManager:
         *,
         text: str,
         topic: int | None = None,
+        reply_to_message_id: int | None = None,
         parse_mode: str | None = None,
         silent: bool = False,
         cancel_event: asyncio.Event | None = None,
     ) -> Any:
-        """Metin mesajı gönderir (`send_message`); `Message` döner."""
+        """Metin mesajı gönderir (`send_message`); `Message` döner.
+
+        `reply_to_message_id` verilirse `InputReplyToMessage` (topic ile `top_msg_id`) kullanılır.
+        """
         client = await self.get_client(account)
         kwargs: dict[str, Any] = {}
-        if topic is not None:
-            kwargs["reply_to"] = int(topic)
+        reply_to = build_reply_to(topic, reply_to_message_id)
+        if reply_to is not None:
+            kwargs["reply_to"] = reply_to
         if parse_mode:
             kwargs["parse_mode"] = parse_mode
         if silent:
@@ -496,6 +704,24 @@ class TelegramManager:
         async def _do() -> Any:
             if cancel_event is not None and cancel_event.is_set():
                 raise JobCanceled()
+            if reply_to_message_id is not None:
+                peer = await client.get_input_entity(entity)
+                parsed_text, entities = await client._parse_message_text(text, parse_mode)
+                reply = types.InputReplyToMessage(
+                    reply_to_msg_id=int(reply_to_message_id),
+                    top_msg_id=int(topic) if topic is not None else None,
+                )
+                request = functions.messages.SendMessageRequest(
+                    peer=peer,
+                    message=parsed_text,
+                    entities=entities,
+                    no_webpage=False,
+                    reply_to=reply,
+                    silent=True if silent else None,
+                    clear_draft=False,
+                )
+                result = await client(request)
+                return await _extract_sent_message(client, request, result, entity)
             return await client.send_message(entity, text, **kwargs)
 
         return await self._run_telegram(_do, operation="mesaj gönderme", cancel_event=cancel_event)
@@ -509,6 +735,7 @@ class TelegramManager:
         caption: str = "",
         parse_mode: str | None = None,
         topic: int | None = None,
+        reply_to_message_id: int | None = None,
         attributes: list[Any] | None = None,
         thumb: Any | None = None,
         supports_streaming: bool = True,
@@ -519,17 +746,33 @@ class TelegramManager:
         """Yüklenmiş `InputFile`/`InputFileBig`'i `send_file` ile gönderir (`Message` döner)."""
         client = await self.get_client(account)
         from . import upload_engine  # döngüsel importu önlemek için yerel
+        reply_to = build_reply_to(topic, reply_to_message_id)
 
         async def _do() -> Any:
             if cancel_event is not None and cancel_event.is_set():
                 raise JobCanceled()
+            if reply_to_message_id is not None:
+                return await _send_uploaded_reply(
+                    client,
+                    entity,
+                    input_file,
+                    caption=caption,
+                    parse_mode=parse_mode,
+                    topic=int(topic) if topic is not None else None,
+                    reply_to_message_id=int(reply_to_message_id),
+                    attributes=attributes,
+                    thumb=thumb,
+                    supports_streaming=bool(supports_streaming),
+                    force_document=bool(force_document),
+                    silent=bool(silent),
+                )
             return await upload_engine.send_uploaded(
                 client,
                 entity,
                 input_file,
                 caption=caption,
                 parse_mode=parse_mode,
-                topic=topic,
+                reply_to=reply_to,
                 attributes=attributes,
                 thumb=thumb,
                 supports_streaming=supports_streaming,
@@ -584,23 +827,149 @@ class TelegramManager:
     async def get_chat(self, account: str, chat: str) -> dict[str, Any]:
         """Tek sohbeti çözümler: `{id,title,type,username,is_forum}`."""
         entity = await self.resolve_entity(account, chat)
-        title = utils.get_display_name(entity) or getattr(entity, "title", None) or ""
-        return {
-            "id": int(utils.get_peer_id(entity)),
-            "title": str(title),
-            "type": chat_type(entity),
-            "username": getattr(entity, "username", None),
-            "is_forum": bool(getattr(entity, "forum", False)),
-        }
+        return chat_profile(entity)
 
-    async def get_messages(self, account: str, chat: str, *, limit: int = 20, offset_id: int = 0) -> list[dict[str, Any]]:
-        """Bir sohbetin son mesajlarını salt okunur listeler."""
+    # ------------------------------------------------------------------ forum konuları (topic)
+    async def _resolve_forum(self, account: str, chat: str) -> tuple[TelegramClient, Any]:
+        """Sohbeti çözer ve forum grubu olduğunu doğrular; değilse `NOT_A_FORUM` (400)."""
+        client = await self.get_client(account)
+        entity = await self.resolve_entity(account, chat)
+        if not is_forum_entity(entity):
+            raise ApiError(
+                "NOT_A_FORUM",
+                f"Sohbet forum grubu değil: {chat!r}. Topic uçları yalnızca forum gruplarında kullanılabilir.",
+                400,
+                details={"chat": str(chat)},
+            )
+        return client, entity
+
+    async def get_forum_topics(
+        self,
+        account: str,
+        chat: str,
+        *,
+        limit: int = 50,
+        q: str | None = None,
+    ) -> dict[str, Any]:
+        """Forum grubunun konularını salt okunur listeler: `{chat, items, count}`.
+
+        `ForumTopicDeleted` öğeleri atlanır; `count` Telegram'ın toplam sayısıdır
+        (`items` General id=1 dahil olabildiğinden `len(items)` farklı olabilir).
+        """
+        client, entity = await self._resolve_forum(account, chat)
+        limit = max(1, min(int(limit), 100))
+        query = (q or "").strip() or None
+
+        async def _fetch() -> Any:
+            return await client(
+                functions.messages.GetForumTopicsRequest(
+                    peer=entity,
+                    offset_date=None,
+                    offset_id=0,
+                    offset_topic=0,
+                    limit=limit,
+                    q=query,
+                )
+            )
+
+        try:
+            result = await self._run_telegram(_fetch, operation="forum konusu listesi")
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Forum konuları alınamadı [account=%s]", account)
+            raise ApiError(
+                "UPLOAD_FAILED", f"Forum konuları alınamadı: {type(exc).__name__}", 502, retryable=True
+            ) from exc
+        topics = getattr(result, "topics", None) or []
+        items = [topic_item(topic) for topic in topics if not isinstance(topic, types.ForumTopicDeleted)]
+        raw_count = getattr(result, "count", None)
+        count = int(raw_count) if raw_count is not None else len(items)
+        return {"chat": chat_profile(entity), "items": items, "count": count}
+
+    async def get_forum_topic(self, account: str, chat: str, topic_id: int) -> dict[str, Any]:
+        """Forum grubunda tek konuyu salt okunur getirir: `{chat, topic}`.
+
+        Önce `GetForumTopicsByIDRequest`; bulunamazsa/`ForumTopicDeleted` ise
+        limit=100 listesinde ID eşleştirme yedeği denenir; yine yoksa `TOPIC_NOT_FOUND` (404).
+        """
+        tid = int(topic_id)
+        client, entity = await self._resolve_forum(account, chat)
+
+        async def _fetch_by_id() -> Any:
+            return await client(
+                functions.messages.GetForumTopicsByIDRequest(peer=entity, topics=[tid])
+            )
+
+        async def _fetch_list() -> Any:
+            return await client(
+                functions.messages.GetForumTopicsRequest(
+                    peer=entity,
+                    offset_date=None,
+                    offset_id=0,
+                    offset_topic=0,
+                    limit=100,
+                    q=None,
+                )
+            )
+
+        direct_error: ApiError | None = None
+        result: Any = None
+        try:
+            result = await self._run_telegram(_fetch_by_id, operation="forum konusu")
+        except ApiError as exc:
+            if exc.code == "FLOOD_WAIT":
+                raise
+            direct_error = exc
+        found = _pick_topic(result, tid)
+        if found is None:
+            # Yedek: limit=100 listesinde eşleştir (getByID bazı sürümlerde/ID'lerde boş dönebilir).
+            listed: Any = None
+            try:
+                listed = await self._run_telegram(_fetch_list, operation="forum konusu listesi")
+            except ApiError:
+                if direct_error is not None:
+                    raise
+                # Doğrudan çağrı başarılıydı (konu yok); liste hatası 404'ü engellemesin.
+            found = _pick_topic(listed, tid)
+        if found is None:
+            raise ApiError(
+                "TOPIC_NOT_FOUND",
+                f"Forum konusu bulunamadı: {tid}",
+                404,
+                details={"chat": str(chat), "topic_id": tid},
+            )
+        return {"chat": chat_profile(entity), "topic": topic_item(found)}
+
+    async def get_messages(
+        self,
+        account: str,
+        chat: str,
+        *,
+        limit: int = 20,
+        offset_id: int = 0,
+        topic: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Bir sohbetin son mesajlarını salt okunur listeler; `topic` verilirse yalnız o konu."""
         client = await self.get_client(account)
         entity = await self.resolve_entity(account, chat)
         limit = max(1, min(int(limit), 100))
+        topic_id: int | None = None
+        if topic is not None:
+            if not is_forum_entity(entity):
+                raise ApiError(
+                    "NOT_A_FORUM",
+                    f"Sohbet forum grubu değil: {chat!r}. `topic` filtresi yalnızca forum gruplarında kullanılabilir.",
+                    400,
+                    details={"chat": str(chat)},
+                )
+            topic_id = int(topic)
 
         async def _fetch() -> Any:
-            return await client.get_messages(entity, limit=limit, offset_id=int(offset_id or 0))
+            kwargs: dict[str, Any] = {"limit": limit, "offset_id": int(offset_id or 0)}
+            if topic_id is not None:
+                kwargs["reply_to"] = topic_id
+            return await client.get_messages(entity, **kwargs)
 
         try:
             messages = await self._run_telegram(_fetch, operation="mesaj listesi")
@@ -610,3 +979,238 @@ class TelegramManager:
             logger.exception("Mesajlar alınamadı [account=%s]", account)
             raise ApiError("UPLOAD_FAILED", f"Mesajlar alınamadı: {type(exc).__name__}", 502, retryable=True) from exc
         return [message_item(message) for message in messages if message is not None]
+
+    # ------------------------------------------------------------------ son mesaj taraması (§14)
+    async def get_recent_messages(
+        self,
+        account: str,
+        target: str,
+        *,
+        entity: Any | None = None,
+        topic: int | None = None,
+        limit: int = 100,
+    ) -> list[Any]:
+        """Hedefin (forum'da `topic` varsa o konunun) son `limit` mesajını salt okunur getirir.
+
+        `precheck` taraması içindir; `limit` 1..200 aralığına kısılır. Forum olmayan
+        sohbette `topic` verilirse 400 `NOT_A_FORUM`.
+        """
+        client = await self.get_client(account)
+        if entity is None:
+            entity = await self.resolve_entity(account, target)
+        scan_limit = max(1, min(int(limit), 200))
+        if topic is not None:
+            if not is_forum_entity(entity):
+                raise ApiError(
+                    "NOT_A_FORUM",
+                    f"Sohbet forum grubu değil: {target!r}. `topic` yalnızca forum gruplarında kullanılabilir.",
+                    400,
+                    details={"chat": str(target)},
+                )
+
+            async def _fetch_topic() -> Any:
+                return await client.get_messages(entity, limit=scan_limit, reply_to=int(topic))
+
+            messages = await self._run_telegram(_fetch_topic, operation="konu mesaj taraması")
+        else:
+
+            async def _fetch_plain() -> Any:
+                return await client.get_messages(entity, limit=scan_limit)
+
+            messages = await self._run_telegram(_fetch_plain, operation="mesaj taraması")
+        return [message for message in (messages or []) if message is not None]
+
+    # ------------------------------------------------------------------ arama (§13)
+    async def search_messages(
+        self,
+        account: str,
+        q: str,
+        *,
+        chat: str | None = None,
+        topic: int | None = None,
+        limit: int = 20,
+        offset_id: int = 0,
+    ) -> dict[str, Any]:
+        """`GET /v1/search` verisini üretir (salt okunur; mesaj göndermez).
+
+        - `chat` yok: Telethon global araması (`get_messages(None, search=q)`), her öğe için sohbet çözülür.
+        - `chat` var, `topic` yok: sohbet içi Telegram araması (`search=q`; `offset_id` destekli).
+        - `chat`+`topic`: forum grubu doğrulanır; son 200 konu mesajı üzerinde yerel `q` filtresi
+          (Telethon `reply_to` parametresi `GetReplies`'e gittiği için sunucu araması kullanılmaz).
+        """
+        client = await self.get_client(account)
+        query = str(q).strip()
+        page_limit = max(1, min(int(limit), 100))
+        if chat is None:
+
+            async def _global() -> Any:
+                return await client.get_messages(None, limit=page_limit, search=query)
+
+            messages = await self._run_telegram(_global, operation="global arama")
+            chat_cache: dict[int, dict[str, Any]] = {}
+            items: list[dict[str, Any]] = []
+            for message in messages or []:
+                if message is None:
+                    continue
+                chat_id = getattr(message, "chat_id", None)
+                profile: dict[str, Any]
+                if chat_id is None:
+                    profile = {"id": 0, "title": "", "type": "user", "username": None}
+                else:
+                    cached = chat_cache.get(int(chat_id))
+                    if cached is not None:
+                        profile = cached
+                    else:
+                        entity: Any = None
+                        try:
+                            entity = await client.get_entity(int(chat_id))
+                        except Exception:  # noqa: BLE001 - sohbet çözülemezse mesajın kendi bilgisi
+                            entity = getattr(message, "chat", None)
+                        if entity is not None:
+                            profile = chat_brief(chat_profile(entity))
+                        else:
+                            profile = {"id": int(chat_id), "title": "", "type": "supergroup", "username": None}
+                        chat_cache[int(chat_id)] = profile
+                items.append({"chat": profile, "message": message_item(message)})
+            return {
+                "query": query,
+                "scope": {"global": True, "chat": None, "topic": None},
+                "items": items,
+                "count": len(items),
+            }
+
+        entity = await self.resolve_entity(account, chat)
+        if topic is not None:
+            if not is_forum_entity(entity):
+                raise ApiError(
+                    "NOT_A_FORUM",
+                    f"Sohbet forum grubu değil: {chat!r}. `topic` yalnızca forum gruplarında kullanılabilir.",
+                    400,
+                    details={"chat": str(chat)},
+                )
+
+            async def _topic_search() -> Any:
+                # Telethon `reply_to` ile `GetReplies` kullanır (arama parametresi yok);
+                # bu yüzden son 200 konu mesajı çekilip yerel `q` filtresi uygulanır.
+                return await client.get_messages(entity, limit=200, reply_to=int(topic))
+
+            raw = await self._run_telegram(_topic_search, operation="konu araması")
+            needle = query.lower()
+            messages = [
+                message
+                for message in (raw or [])
+                if message is not None and needle in str(getattr(message, "message", None) or "").lower()
+            ][:page_limit]
+            scope: dict[str, Any] = {"global": False, "chat": chat_profile(entity), "topic": int(topic)}
+        else:
+
+            async def _chat_search() -> Any:
+                return await client.get_messages(
+                    entity, limit=page_limit, search=query, offset_id=int(offset_id or 0)
+                )
+
+            messages = await self._run_telegram(_chat_search, operation="sohbet araması")
+            scope = {"global": False, "chat": chat_profile(entity), "topic": None}
+        brief = chat_brief(chat_profile(entity))
+        items = [
+            {"chat": brief, "message": message_item(message)}
+            for message in (messages or [])
+            if message is not None
+        ]
+        return {"query": query, "scope": scope, "items": items, "count": len(items)}
+
+    # ------------------------------------------------------------------ indirme kaynağı (§15)
+    async def get_message(self, account: str, chat: str, message_id: int) -> tuple[Any, Any]:
+        """`(entity, message)` döner; mesaj yoksa 404 `MESSAGE_NOT_FOUND`."""
+        client = await self.get_client(account)
+        entity = await self.resolve_entity(account, chat)
+
+        async def _fetch() -> Any:
+            return await client.get_messages(entity, ids=int(message_id))
+
+        message = await self._run_telegram(_fetch, operation="mesaj getirme")
+        if message is None:
+            raise ApiError(
+                "MESSAGE_NOT_FOUND",
+                f"Mesaj bulunamadı: chat={chat!r} message_id={message_id}",
+                404,
+                details={"chat": str(chat), "message_id": int(message_id)},
+            )
+        return entity, message
+
+    async def ensure_message_exists(self, account: str, entity: Any, message_id: int) -> Any:
+        """Yanıtlanacak mesajın hedef sohbette var olduğunu doğrular; yoksa 404 `MESSAGE_NOT_FOUND`.
+
+        Telegram kendi kendine sohbette (`me`) geçersiz `reply_to_message_id` değerini
+        sessizce yok sayabildiğinden (§12 "geçersiz mesaj ID'si job failed") gönderim
+        öncesi bu doğrulama yapılır; mesaj gönderilmez.
+        """
+        client = await self.get_client(account)
+
+        async def _fetch() -> Any:
+            return await client.get_messages(entity, ids=int(message_id))
+
+        message = await self._run_telegram(_fetch, operation="yanıt hedefi doğrulama")
+        if message is None:
+            raise ApiError(
+                "MESSAGE_NOT_FOUND",
+                f"Yanıtlanacak mesaj bulunamadı: reply_to_message_id={int(message_id)}",
+                404,
+                retryable=False,
+                details={"reply_to_message_id": int(message_id)},
+            )
+        return message
+
+
+def downloadable_media(message: Any) -> dict[str, Any] | None:
+    """İndirilebilir medya bilgisini çıkarır; medya yoksa `None` (→ `NO_MEDIA`).
+
+    Dönen sözlük: `{media, media_type, expected_size, duration, width, height, doc_name, mime}`.
+    """
+    media = getattr(message, "media", None)
+    if isinstance(media, types.MessageMediaDocument):
+        document = getattr(media, "document", None)
+        if isinstance(document, types.Document):
+            attributes = getattr(document, "attributes", None) or []
+            is_video = any(isinstance(a, _VIDEO_ATTR_TYPES) for a in attributes)
+            fields = document_media_fields(document)
+            raw_size = int(getattr(document, "size", 0) or 0)
+            return {
+                "media": document,
+                "media_type": "video" if is_video else "document",
+                "expected_size": raw_size if raw_size > 0 else None,
+                "duration": fields["duration"],
+                "width": fields["width"],
+                "height": fields["height"],
+                "doc_name": document_name(document) or None,
+                "mime": getattr(document, "mime_type", None),
+            }
+    if isinstance(media, types.MessageMediaPhoto):
+        photo = getattr(media, "photo", None)
+        if isinstance(photo, types.Photo):
+            best: Any | None = None
+            best_area = -1
+            for size in getattr(photo, "sizes", None) or []:
+                w = int(getattr(size, "w", 0) or 0)
+                h = int(getattr(size, "h", 0) or 0)
+                if w > 0 and h > 0 and w * h > best_area:
+                    best = size
+                    best_area = w * h
+            raw_size = getattr(best, "size", None) if best is not None else None
+            try:
+                expected = int(raw_size) if raw_size is not None else None
+            except (TypeError, ValueError):
+                expected = None
+            if expected is not None and expected <= 0:
+                expected = None
+            return {
+                "media": photo,
+                "media_type": "photo",
+                "expected_size": expected,
+                "duration": None,
+                "width": int(getattr(best, "w", 0) or 0) if best is not None and getattr(best, "w", None) else None,
+                "height": int(getattr(best, "h", 0) or 0) if best is not None and getattr(best, "h", None) else None,
+                "doc_name": None,
+                "mime": "image/jpeg",
+            }
+    return None

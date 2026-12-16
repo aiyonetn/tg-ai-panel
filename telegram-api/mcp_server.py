@@ -16,13 +16,18 @@ Desteklenen metotlar:
     initialize                  (client protocolVersion'ı yankılanır; yoksa "2024-11-05")
     notifications/initialized   (bildirim; yanıt yok)
     ping                        ({} döner)
-    tools/list                  (8 araç + JSON Schema girdileri)
+    tools/list                  (12 araç + JSON Schema girdileri)
     tools/call                  ({content:[{type:"text",text:"<JSON>"}], isError:bool})
     resources/list, prompts/list, resources/templates/list  (boş listeler; uyumluluk)
 
-Araçlar:
+Araçlar (12):
     tg_health, tg_list_accounts, tg_upload_file, tg_send_message,
-    tg_get_job, tg_wait_job, tg_list_chats, tg_get_messages
+    tg_get_job, tg_wait_job, tg_list_chats, tg_list_topics, tg_get_messages,
+    tg_search, tg_precheck_upload, tg_download
+
+Webhook uçları (`/v1/webhooks*`) ve SSE (`/v1/jobs/{id}/events`) REST ile
+kullanılır; MCP araçları arasında webhook aracı yoktur (bkz. README
+"Olaylar: Webhook & SSE").
 
 Yapılandırma: TGAPI_URL (vars. http://127.0.0.1:8099) ve TGAPI_API_KEY;
 ortam değişkeni yoksa telegram-api/.env dosyasından okunur (tgapi_client ile
@@ -81,9 +86,20 @@ _INSTRUCTIONS = (
     "tg_list_accounts ile görün. Yükleme: büyük dosyalarda önce "
     "tg_upload_file(dry_run=true) ile hız ölçün, sonra gerçek gönderim için "
     "target='me' (Kaydedilenler) kullanın; iş async'tir, `wait_seconds` ile "
-    "bekleyebilir veya tg_get_job/tg_wait_job kullanabilirsiniz. Testlerde "
-    "yalnızca `test` hesabı ve `me` hedefi kullanılır; v0.1'de silme yoktur. "
-    "Ayrıntı: docs/AI_KULLANIM.md."
+    "bekleyebilir veya tg_get_job/tg_wait_job kullanabilirsiniz. Mükerrer "
+    "yüklemeden kaçınmak için tg_precheck_upload ile salt okunur ön kontrol "
+    "yapın veya tg_upload_file(precheck=true) kullanın (eşleşmede 409 "
+    "DUPLICATE_UPLOAD, job oluşmaz). Mesaj aramak için tg_search (global, "
+    "sohbet veya forum konusu; salt okunur); bulunan mesajı yanıtlamak için "
+    "tg_send_message/tg_upload_file `reply_to_message_id` alanını kullanın. "
+    "Forum gruplarında konuları tg_list_topics ile listeleyin, seçtiğiniz "
+    "konunun mesajlarını tg_get_messages(topic=ID) ile okuyun; gönderimde "
+    "`topic` verebilirsiniz. Medya/dosya indirmek için tg_download "
+    "(message_link veya chat+message_id, dest_dir zorunlu; salt okuma) "
+    "kullanın. Webhook'lar ve SSE için MCP aracı yoktur; REST uçlarını "
+    "(curl/Python) kullanın. Topic uçları salt okunurdur; testlerde gruplara "
+    "mesaj GÖNDERMEYİN. Testlerde yalnızca `test` hesabı ve `me` hedefi "
+    "kullanılır; v0.1'de silme yoktur. Ayrıntı: docs/AI_KULLANIM.md."
 )
 
 
@@ -127,6 +143,16 @@ _HINTS: Dict[str, str] = {
         "@kullanıcıadı. Testlerde yalnızca 'me' kullanın; önce "
         "`tg_list_chats` ile hedefi doğrulayabilirsiniz."
     ),
+    "NOT_A_FORUM": (
+        "Sohbet bir forum grubu değil; `tg_list_topics` ve `topic` yalnızca "
+        "forum gruplarında çalışır. 'me' forum değildir. Forum gruplarını "
+        "ör. `tg_get_messages`/`tg_list_chats` ile doğrulayın; konu listesi "
+        "üyeliğe/izne bağlıdır."
+    ),
+    "TOPIC_NOT_FOUND": (
+        "Forum konusu bulunamadı; konu ID'sini `tg_list_topics` çıktısındaki "
+        "`id` alanıyla karşılaştırın."
+    ),
     "VALIDATION_ERROR": (
         "Parametreleri şemaya göre düzeltin: `topic` sayısal olmalı, geçerli "
         "`as` (auto/video/document), `concurrency` 1..32, `part_size_kb` "
@@ -143,6 +169,38 @@ _HINTS: Dict[str, str] = {
     "VIDEO_METADATA_FAILED": (
         "`as='video'` için ffprobe başarısız oldu; `as='auto'` veya "
         "`as='document'` deneyin."
+    ),
+    "DUPLICATE_UPLOAD": (
+        "Aynı hedefte eşleşen yükleme var (details.matches; caption/size/name/"
+        "hash). Yeni mesaj göndermek istemiyorsanız işlemi iptal edin; gerçekten "
+        "yeni bir kopya istiyorsanız precheck=false ile (veya farklı "
+        "idempotency_key ile) yeniden deneyin. Önce tg_precheck_upload ile "
+        "salt okunur kontrol edebilirsiniz."
+    ),
+    "NO_MEDIA": (
+        "Seçilen mesajda indirilebilir medya/belge yok (metin/servis mesajı). "
+        "tg_get_messages ile `media` alanı dolu bir mesaj seçin."
+    ),
+    "LINK_INVALID": (
+        "`message_link` biçimi desteklenmiyor. Kabul edilenler: "
+        "https://t.me/c/<internal_id>/<msg_id>, "
+        "https://t.me/c/<internal_id>/<topic_id>/<msg_id>, "
+        "https://t.me/<kullaniciadi>/<msg_id>, "
+        "https://t.me/<kullaniciadi>/<topic_id>/<msg_id> (http/https veya şemasız)."
+    ),
+    "DEST_INVALID": (
+        "`dest_dir` mutlak bir dizin olmalı (dosya değil) ve izinli kök altında "
+        "bulunmalı; `filename` yalnızca güvenli tek dosya adı olmalı (yol "
+        "ayırıcı/`..` yok)."
+    ),
+    "DOWNLOAD_FAILED": (
+        "İndirme sırasında ağ/medya hatası (502, retryable=true). Job durumunu "
+        "`tg_get_job` ile kontrol edin; geçici bir hata ise yeni bir "
+        "tg_download çağrısıyla yeniden deneyin."
+    ),
+    "MESSAGE_NOT_FOUND": (
+        "Kaynak mesaj bulunamadı; chat/message_id veya message_link'i "
+        "tg_get_messages / tg_search ile doğrulayın."
     ),
     "UNKNOWN_TOOL": "Geçerli araçları `tools/list` ile listeleyin.",
     "INVALID_ARGUMENTS": "Araç girdisini `tools/list` şemasına uygun gönderin.",
@@ -349,7 +407,11 @@ TOOLS: List[Dict[str, Any]] = [
             "{job, timed_out} döner; verilmezse oluşturulan job döner (sonra "
             "tg_get_job/tg_wait_job kullanın). Boyut sınırı: non-premium 2 GiB, "
             "premium 4 GiB. v0.1'de silme yoktur. 'as' varsayılanı auto: video "
-            "uzantısı + ffprobe başarılıysa video, değilse doküman."
+            "uzantısı + ffprobe başarılıysa video, değilse doküman. "
+            "`precheck=true` ise göndermeden önce mükerrer kontrol yapılır; "
+            "eşleşme varsa API 409 DUPLICATE_UPLOAD döner, job oluşmaz ve bu "
+            "araç isError=true + details.matches ile döner. "
+            "`reply_to_message_id` verilirse dosya o mesaja yanıt olarak gönderilir."
         ),
         "inputSchema": _schema(
             {
@@ -418,6 +480,24 @@ TOOLS: List[Dict[str, Any]] = [
                         "job'ı döndürür; farklı gövde 409 IDEMPOTENCY_CONFLICT verir."
                     ),
                 },
+                "precheck": {
+                    "type": "boolean",
+                    "description": (
+                        "true ise göndermeden önce mükerrer kontrol (caption/size/"
+                        "name/hash) yapılır; eşleşme varsa 409 DUPLICATE_UPLOAD "
+                        "(job oluşmaz) ve isError=true döner. dry_run=true iken yok "
+                        "sayılır. Varsayılan false."
+                    ),
+                },
+                "reply_to_message_id": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": (
+                        "Dosyanın yanıt olarak gönderileceği mesaj ID'si (opsiyonel; "
+                        "target zorunlu). Örn. tg_search/tg_get_messages ile bulunan "
+                        "bir mesajın `id` değeri."
+                    ),
+                },
                 "wait_seconds": _WAIT_SECONDS_PROP,
             },
             required=["file_path"],
@@ -430,7 +510,9 @@ TOOLS: List[Dict[str, Any]] = [
             "job oluşturur. Testlerde yalnızca target='me' kullanın; başka "
             "sohbete/kanala izinsiz mesaj göndermeyin. `wait_seconds` verilirse "
             "iş terminal olana kadar beklenir ve {job, timed_out} döner; yoksa "
-            "oluşturulan job döner."
+            "oluşturulan job döner. `reply_to_message_id` verilirse mesaj o "
+            "mesaja yanıt olarak gönderilir (result.reply_to / "
+            "result.reply_to_message_id)."
         ),
         "inputSchema": _schema(
             {
@@ -456,6 +538,15 @@ TOOLS: List[Dict[str, Any]] = [
                 "idempotency_key": {
                     "type": "string",
                     "description": "1..128 karakterlik idempotency anahtarı.",
+                },
+                "reply_to_message_id": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": (
+                        "Yanıtlanacak mesaj ID'si (opsiyonel; forum'da topic ile "
+                        "birlikte reply_to_msg_id/top_msg_id olarak kurulur). Örn. "
+                        "tg_search veya tg_get_messages çıktısındaki mesaj `id`."
+                    ),
                 },
                 "wait_seconds": _WAIT_SECONDS_PROP,
             },
@@ -527,11 +618,53 @@ TOOLS: List[Dict[str, Any]] = [
         ),
     },
     {
+        "name": "tg_list_topics",
+        "description": (
+            "Bir forum grubunun konularını salt okunur listeler "
+            "(GET /v1/chats/{chat}/topics): id, title, top_message, "
+            "unread_count, closed, pinned, hidden, date, icon_color; data = "
+            "{chat:{id,title,type,is_forum}, items, count}. `q` ile konu "
+            "başlığında arama yapılır; `limit` 1..100 (varsayılan 50). Sohbet "
+            "forum grubu değilse isError=true + NOT_A_FORUM döner; konu "
+            "listesi üyeliğe/izne bağlıdır. Items General (id=1) dahil "
+            "olabilir; count toplam sayıdır. Bir konunun mesajlarını okumak "
+            "için `id` değerini tg_get_messages(topic=ID) ile kullanın. Mesaj "
+            "göndermez/silmez."
+        ),
+        "inputSchema": _schema(
+            {
+                "chat": {
+                    "type": "string",
+                    "description": (
+                        "Forum grubu: sayısal ID (örn. -1001234567001), "
+                        "@kullanıcıadı veya 'me' (me forum değildir)."
+                    ),
+                },
+                "account": _ACCOUNT_PROP,
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_LIMIT,
+                    "description": "Konu sayısı (1..100; varsayılan 50).",
+                },
+                "q": {
+                    "type": "string",
+                    "description": "Konu başlığı arama metni (opsiyonel; boşsa yok sayılır).",
+                },
+            },
+            required=["chat"],
+        ),
+    },
+    {
         "name": "tg_get_messages",
         "description": (
             "Bir sohbetin son mesajlarını salt okunur listeler (GET /v1/messages): "
             "id, date, sender_id, text, reply_to, media. Gönderim sonrası doğrulama "
-            "veya sohbet içeriğini okumak için kullanın. v0.1'de silme/değiştirme yoktur."
+            "veya sohbet içeriğini okumak için kullanın. `topic` verilirse sohbet "
+            "forum grubu olmalıdır (değilse isError=true + NOT_A_FORUM) ve yalnızca "
+            "o forum konusunun mesajları döner (konu ID'sini tg_list_topics ile "
+            "bulun; mesajlardaki `reply_to` konuyu gösterir). v0.1'de silme/"
+            "değiştirme yoktur."
         ),
         "inputSchema": _schema(
             {
@@ -551,8 +684,186 @@ TOOLS: List[Dict[str, Any]] = [
                     "minimum": 1,
                     "description": "Bu mesaj ID'sinden daha eski mesajları getir (sayfalama).",
                 },
+                "topic": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": (
+                        "Forum konu ID'si (opsiyonel; sohbet forum grubu olmalı; "
+                        "yalnız o konunun mesajları döner)."
+                    ),
+                },
             },
             required=["chat"],
+        ),
+    },
+    {
+        "name": "tg_search",
+        "description": (
+            "Tüm sohbetlerde, belirli bir sohbette veya forum konusunda mesaj arar "
+            "(GET /v1/search; salt okunur; mesaj göndermez/silmez). `q` zorunlu "
+            "(1..200 karakter). `chat` yoksa global arama (scope.global=true, her "
+            "öğede sohbet bilgisi çözülür); `chat` verilirse o sohbette; "
+            "`chat`+`topic` forum grubunda o konuda arar (sohbet forum değilse "
+            "isError=true + NOT_A_FORUM). `topic` yalnızca `chat` ile kullanılabilir. "
+            "Sonuç: {query, scope:{global,chat,topic}, items:[{chat:{id,title,"
+            "type,username,is_forum?}, message:{id,date,sender_id,text,reply_to,"
+            "media}}], count}. Bulunan mesajın `message.id` değerini "
+            "tg_send_message/tg_upload_file `reply_to_message_id` alanında "
+            "kullanabilirsiniz."
+        ),
+        "inputSchema": _schema(
+            {
+                "q": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "Arama metni (zorunlu; boş olamaz, 1..200 karakter).",
+                },
+                "chat": {
+                    "type": "string",
+                    "description": (
+                        "Sohbet: 'me', sayısal ID veya @kullanıcıadı (opsiyonel; "
+                        "verilmezse tüm sohbetlerde arar)."
+                    ),
+                },
+                "topic": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": (
+                        "Forum konu ID'si (opsiyonel; yalnızca chat ile; sohbet "
+                        "forum grubu olmalı, değilse NOT_A_FORUM)."
+                    ),
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_LIMIT,
+                    "description": "Sonuç sayısı (1..100; varsayılan 20).",
+                },
+                "offset_id": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Bu mesaj ID'sinden daha eski sonuçlar (chat aramasında; opsiyonel).",
+                },
+                "account": _ACCOUNT_PROP,
+            },
+            required=["q"],
+        ),
+    },
+    {
+        "name": "tg_precheck_upload",
+        "description": (
+            "Yükleme öncesi mükerrer kontrolü yapar (POST /v1/uploads/precheck; "
+            "salt okunur, job oluşturmaz, mesaj göndermez). Hedefte (topic varsa o "
+            "konuda) son `scan_limit` mesajı caption/size/name için tarar ve yerel "
+            "upload hash defterine bakar; `exists:true` ise `matches` nedenleriyle "
+            "(caption/size/name/hash) döner. `file_path` ve `target` zorunlu; "
+            "`topic` yalnızca forum grubunda (değilse NOT_A_FORUM); `file_path` "
+            "yoksa FILE_NOT_FOUND. Sonuç: {exists, matches:[{source, message_id, "
+            "job_id, date, caption, reasons, document:{id,name,size,mime,"
+            "duration,width,height}}], scanned:{telegram_messages,local_uploads}, "
+            "target, topic, file:{path,name,size,sha256}, query}. Eşleşme varsa "
+            "tg_upload_file(precheck=true) 409 DUPLICATE_UPLOAD verir (job yok)."
+        ),
+        "inputSchema": _schema(
+            {
+                "file_path": {
+                    "type": "string",
+                    "description": (
+                        "Yüklenecek yerel dosyanın yolu (mutlak önerilir; izinli kök "
+                        "altında olmalı; dosya yoksa FILE_NOT_FOUND)."
+                    ),
+                },
+                "target": {
+                    "type": "string",
+                    "description": "Hedef sohbet (zorunlu): 'me', sayısal ID veya @kullanıcıadı.",
+                },
+                "topic": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Forum konu ID'si (opsiyonel; hedef forum grubu olmalı).",
+                },
+                "caption": {
+                    "type": "string",
+                    "description": "Karşılaştırılacak caption (opsiyonel; boş olabilir).",
+                },
+                "hash": {
+                    "type": "string",
+                    "description": (
+                        "Karşılaştırılacak SHA-256 hex (64 hex; opsiyonel; file_path "
+                        "ile birlikteyse dosyanın hesaplanan hash'i esas alınır)."
+                    ),
+                },
+                "scan_limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "Hedefte taranacak son mesaj sayısı (1..200; varsayılan 100).",
+                },
+                "account": _ACCOUNT_PROP,
+            },
+            required=["file_path", "target"],
+        ),
+    },
+    {
+        "name": "tg_download",
+        "description": (
+            "Bir Telegram mesajındaki medya/dosyayı sunucudaki `dest_dir` dizinine "
+            "indirir (POST /v1/downloads; job kind=download; async; mesaj "
+            "göndermez/silmez). Kaynak: `message_link` (t.me/c/<internal_id>/"
+            "<msg_id>, t.me/c/<internal_id>/<topic_id>/<msg_id>, t.me/<kullanıcı"
+            "adı>/<msg_id>, t.me/<kullanıcıadı>/<topic_id>/<msg_id>; http/https "
+            "veya şemasız) VEYA `chat`+`message_id`; ikisi birlikte verilemez. "
+            "`dest_dir` zorunlu (mutlak, izinli kök altında; yoksa oluşturulur; "
+            "hedef dosya varsa otomatik sonek alır, mevcut dosya ezilmez). "
+            "Mesajda medya yoksa job failed `NO_MEDIA` (isError=false + "
+            "job.status=failed); geçersiz link 400 `LINK_INVALID`; indirme hatası "
+            "502 `DOWNLOAD_FAILED` (retryable). `wait_seconds>0` ise terminal "
+            "olana kadar bekler ve {job, timed_out} döner; job failed olsa bile "
+            "bu bir API hatası değildir (isError=false; job.status/error bakın). "
+            "Sonuç result: {source, path, file_name, size, bytes, sha256, "
+            "media_type, duration, width, height, dest_dir, verification}."
+        ),
+        "inputSchema": _schema(
+            {
+                "dest_dir": {
+                    "type": "string",
+                    "description": (
+                        "Hedef dizin (zorunlu; mutlak önerilir; izinli kök altında; "
+                        "yoksa oluşturulur; dosya ise DEST_INVALID)."
+                    ),
+                },
+                "message_link": {
+                    "type": "string",
+                    "description": (
+                        "Telegram mesaj linki (t.me/c/... veya t.me/<kullanıcıadı>/...; "
+                        "http/https veya şemasız). chat+message_id ile birlikte verilemez."
+                    ),
+                },
+                "chat": {
+                    "type": "string",
+                    "description": "Kaynak sohbet: 'me', sayısal ID veya @kullanıcıadı (message_id ile birlikte).",
+                },
+                "message_id": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Kaynak mesaj ID'si (chat ile birlikte).",
+                },
+                "filename": {
+                    "type": "string",
+                    "description": (
+                        "Kaydedilecek güvenli tek dosya adı (opsiyonel; yol ayırıcı/"
+                        "`..` yok; yoksa belge adı veya telegram_<chat>_<msg>.<uzantı>)."
+                    ),
+                },
+                "account": _ACCOUNT_PROP,
+                "idempotency_key": {
+                    "type": "string",
+                    "description": "1..128 karakterlik idempotency anahtarı (opsiyonel).",
+                },
+                "wait_seconds": _WAIT_SECONDS_PROP,
+            },
+            required=["dest_dir"],
         ),
     },
 ]
@@ -621,6 +932,8 @@ def tool_upload_file(client: TGAPIClient, args: Mapping[str, Any]) -> Any:
     )
     dry_run = _get_bool(args, "dry_run", default=False)
     idempotency_key = _opt_str(args, "idempotency_key")
+    precheck = _get_bool(args, "precheck", default=False)
+    reply_to = _get_int(args, "reply_to_message_id", minimum=1)
     wait_seconds = _get_number(args, "wait_seconds", default=0.0)
 
     if not dry_run and not target:
@@ -630,6 +943,10 @@ def tool_upload_file(client: TGAPIClient, args: Mapping[str, Any]) -> Any:
         )
     if topic is not None and not target:
         raise ToolValidationError("topic verildiğinde target da zorunludur")
+    if reply_to is not None and not target:
+        raise ToolValidationError(
+            "reply_to_message_id verildiğinde target da zorunludur"
+        )
 
     body: Dict[str, Any] = {"file_path": _abs_path(raw_path)}
     if account:
@@ -656,6 +973,10 @@ def tool_upload_file(client: TGAPIClient, args: Mapping[str, Any]) -> Any:
         body["dry_run"] = True
     if idempotency_key is not None:
         body["idempotency_key"] = idempotency_key
+    if precheck:
+        body["precheck"] = True
+    if reply_to is not None:
+        body["reply_to_message_id"] = int(reply_to)
 
     job = client.create_upload(body)
     if wait_seconds > 0 and isinstance(job, Mapping):
@@ -673,6 +994,7 @@ def tool_send_message(client: TGAPIClient, args: Mapping[str, Any]) -> Any:
         raise ToolValidationError("'parse_mode' html, md veya verilmez olmalı")
     silent = _get_bool(args, "silent", default=False)
     idempotency_key = _opt_str(args, "idempotency_key")
+    reply_to = _get_int(args, "reply_to_message_id", minimum=1)
     wait_seconds = _get_number(args, "wait_seconds", default=0.0)
 
     body: Dict[str, Any] = {"target": target, "text": text}
@@ -686,6 +1008,8 @@ def tool_send_message(client: TGAPIClient, args: Mapping[str, Any]) -> Any:
         body["silent"] = True
     if idempotency_key is not None:
         body["idempotency_key"] = idempotency_key
+    if reply_to is not None:
+        body["reply_to_message_id"] = int(reply_to)
 
     job = client.create_message(body)
     if wait_seconds > 0 and isinstance(job, Mapping):
@@ -727,9 +1051,110 @@ def tool_get_messages(client: TGAPIClient, args: Mapping[str, Any]) -> Any:
     account = _opt_str(args, "account")
     limit = _get_int(args, "limit", minimum=1, maximum=MAX_LIMIT)
     offset_id = _get_int(args, "offset_id", minimum=1)
+    topic = _get_int(args, "topic", minimum=1)
     return client.messages(
-        account=account, chat=chat, limit=limit, offset_id=offset_id
+        account=account, chat=chat, limit=limit, offset_id=offset_id, topic=topic
     )
+
+
+def tool_list_topics(client: TGAPIClient, args: Mapping[str, Any]) -> Any:
+    chat = _require_str(args, "chat")
+    account = _opt_str(args, "account")
+    limit = _get_int(args, "limit", minimum=1, maximum=MAX_LIMIT)
+    q = _opt_str(args, "q", allow_empty=True)
+    return client.topics(
+        chat, account=account, limit=limit, q=q
+    )
+
+
+def tool_search(client: TGAPIClient, args: Mapping[str, Any]) -> Any:
+    q = _require_str(args, "q")
+    if len(q) > 200:
+        raise ToolValidationError("'q' en fazla 200 karakter olabilir")
+    chat = _opt_str(args, "chat")
+    topic = _get_int(args, "topic", minimum=1)
+    if topic is not None and not chat:
+        raise ToolValidationError("'topic' yalnızca 'chat' ile kullanılabilir")
+    limit = _get_int(args, "limit", minimum=1, maximum=MAX_LIMIT)
+    offset_id = _get_int(args, "offset_id", minimum=0)
+    account = _opt_str(args, "account")
+    return client.search(
+        q,
+        account=account,
+        chat=chat,
+        topic=topic,
+        limit=limit,
+        offset_id=offset_id,
+    )
+
+
+def tool_precheck_upload(client: TGAPIClient, args: Mapping[str, Any]) -> Any:
+    raw_path = _require_str(args, "file_path")
+    target = _require_str(args, "target")
+    topic = _get_int(args, "topic", minimum=1)
+    caption = _opt_str(args, "caption", allow_empty=True)
+    hash_value = _opt_str(args, "hash")
+    if hash_value is not None:
+        hash_value = hash_value.strip()
+        if not hash_value:
+            raise ToolValidationError("'hash' boş olamaz (64 karakter SHA-256 hex)")
+    scan_limit = _get_int(args, "scan_limit", minimum=1, maximum=200)
+    account = _opt_str(args, "account")
+
+    body: Dict[str, Any] = {"target": target, "file_path": _abs_path(raw_path)}
+    if account:
+        body["account"] = account
+    if topic is not None:
+        body["topic"] = int(topic)
+    if caption is not None:
+        body["caption"] = caption
+    if hash_value is not None:
+        body["hash"] = hash_value
+    if scan_limit is not None:
+        body["scan_limit"] = int(scan_limit)
+    return client.precheck_upload(body)
+
+
+def tool_download(client: TGAPIClient, args: Mapping[str, Any]) -> Any:
+    raw_dest = _require_str(args, "dest_dir")
+    message_link = _opt_str(args, "message_link")
+    chat = _opt_str(args, "chat")
+    message_id = _get_int(args, "message_id", minimum=1)
+    filename = _opt_str(args, "filename")
+    account = _opt_str(args, "account")
+    idempotency_key = _opt_str(args, "idempotency_key")
+    wait_seconds = _get_number(args, "wait_seconds", default=0.0)
+
+    has_link = message_link is not None
+    has_pair = chat is not None or message_id is not None
+    if has_link and has_pair:
+        raise ToolValidationError(
+            "'message_link' ile 'chat'/'message_id' birlikte kullanılamaz; "
+            "kaynağı tek biçimde verin"
+        )
+    if not has_link:
+        if chat is None or message_id is None:
+            raise ToolValidationError(
+                "İndirme kaynağı gerekli: 'message_link' veya 'chat' + 'message_id'"
+            )
+
+    body: Dict[str, Any] = {"dest_dir": _abs_path(raw_dest)}
+    if account:
+        body["account"] = account
+    if has_link:
+        body["message_link"] = message_link
+    else:
+        body["chat"] = chat
+        body["message_id"] = int(message_id)
+    if filename is not None:
+        body["filename"] = filename
+    if idempotency_key is not None:
+        body["idempotency_key"] = idempotency_key
+
+    job = client.create_download(body)
+    if wait_seconds > 0 and isinstance(job, Mapping):
+        return _wait_result(client, job, wait_seconds)
+    return job
 
 
 TOOL_HANDLERS = {
@@ -741,6 +1166,10 @@ TOOL_HANDLERS = {
     "tg_wait_job": tool_wait_job,
     "tg_list_chats": tool_list_chats,
     "tg_get_messages": tool_get_messages,
+    "tg_list_topics": tool_list_topics,
+    "tg_search": tool_search,
+    "tg_precheck_upload": tool_precheck_upload,
+    "tg_download": tool_download,
 }
 
 

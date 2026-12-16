@@ -3,8 +3,8 @@
 > **Ürün adı:** TG AI Panel (önceki çalışma adı: TG Upload API). Teknik paket/dizin adı `telegram-api` / `tgapi` olarak kaldı.
 
 **Telegram kullanıcı hesabınız için yüksek hızlı dosya yükleme + mesaj/sohbet
-yönetimi sunan, AI ajanlarının ve insanların kolayca kullanabileceği yerel bir
-REST/JSON API.** v0.1.0
+yönetimi + arama + indirme + olay (webhook/SSE) sunan, AI ajanlarının ve
+insanların kolayca kullanabileceği yerel bir REST/JSON API.** v0.1.0
 
 > Çekirdek fark: `cryptg` + 512 KiB parçalar + **tek bağlantıda paralel parça**
 > (ölçülen en iyi yöntem), async **job** modeli, **idempotency**, adil **hata
@@ -16,10 +16,23 @@ REST/JSON API.** v0.1.0
 - **Nerede:** `http://127.0.0.1:8099` (yalnızca yerel arayüz; dışarıya açmayın).
 - **Durum:** v0.1 — **silme yok**, yerel dosya yolu, tek süreç, hesap başına tek
   eşzamanlı iş, 2 GiB / 4 GiB sınırları. Ayrıntı: [Sınırlar](#sınırlar-v01).
+- **Web arayüzü (panel):** şu an **yoktur / kapsam dışıdır**; ürün adı TG AI Panel
+  kalır, kullanım REST/OpenAPI + CLI + MCP üzerindendir. Tarayıcıdan dosya
+  yükleme de yoktur (dosyalar sunucudaki yerel yoldan verilir).
+- **Bu sürümdeki yeni yetenekler:** [arama](#arama-search) (`GET /v1/search`),
+  [mükerrer ön kontrol](#mükerrer-ön-kontrol-precheck) (`/v1/uploads/precheck`
+  + `precheck:true`), [indirme](#indirme-downloads) (`POST /v1/downloads`),
+  [olaylar: webhook & SSE](#olaylar-webhook--sse), [yanıt](#yanıt-reply)
+  (`reply_to_message_id`) ve [medya meta verisi](#medya-meta-verisi-durationwidthheight)
+  (`duration`/`width`/`height`). Uçlar **14 → 22 yol**, MCP araçları **9 → 12**.
 
 İçindekiler: [Özellikler](#özellikler) · [Mimari](#mimari) · [Kurulum](#kurulum) ·
 [Yapılandırma](#yapılandırma) · [Çalıştırma](#çalıştırma) · [Güvenlik](#güvenlik) ·
-[Hızlı başlangıç](#hızlı-başlangıç) · [API](#api) · [Job yaşam döngüsü](#job-yaşam-döngüsü) ·
+[Hızlı başlangıç](#hızlı-başlangıç) · [API](#api) · [Forum konuları (topics)](#forum-konuları-topics) ·
+[Arama (search)](#arama-search) · [Mükerrer ön kontrol (precheck)](#mükerrer-ön-kontrol-precheck) ·
+[İndirme (downloads)](#indirme-downloads) · [Olaylar: Webhook & SSE](#olaylar-webhook--sse) ·
+[Yanıt (reply)](#yanıt-reply) · [Medya meta verisi](#medya-meta-verisi-durationwidthheight) ·
+[Job yaşam döngüsü](#job-yaşam-döngüsü) ·
 [Hata kodları](#hata-kodları) · [AI kullanımı](#ai-kullanımı) · [MCP](#mcp-kurulumu) ·
 [Python istemcisi](#python-istemcisi-tgapi_clientpy) · [Sınırlar](#sınırlar-v01) ·
 [Yol haritası](#yol-haritası-v02) · [Sorun giderme](#sorun-giderme) · [Dosya haritası](#dosya-haritası)
@@ -36,10 +49,12 @@ REST/JSON API.** v0.1.0
   uyarısıyla yavaş yol), 512 KiB parça (128/256/512 seçilebilir), tek TCP
   bağlantısında 1–32 paralel parça (en iyi 8–16). Bu ortamda `dry_run` ölçümü
   ~10–50 MB/s (dosya boyutuna ve eşzamanlı yüke göre; 32 MiB'de ~11–46 MB/s); kabul eşiği ≥ 5 MB/s.
-- **Async job modeli:** `POST /v1/uploads` ve `POST /v1/messages` hemen `202` +
-  job döner; durum `queued → running → uploading → sending → done` (veya
-  `failed`/`canceled`). Job'lar SQLite'ta kalıcıdır; sunucu yeniden başlarsa
-  yarıda kalan işler `SERVER_RESTARTED` (`retryable=true`) olur.
+- **Async job modeli:** `POST /v1/uploads`, `POST /v1/messages` ve
+  `POST /v1/downloads` hemen `202` + job döner; durum
+  `queued → running → uploading|downloading → sending → done` (veya
+  `failed`/`canceled`). Job türleri: `upload`, `send_message`, `download`.
+  Job'lar SQLite'ta kalıcıdır; sunucu yeniden başlarsa yarıda kalan işler
+  `SERVER_RESTARTED` (`retryable=true`) olur.
 - **İlerleme:** `progress` (bayt, yüzde, hız, parça, in-flight, flood/retry
   sayaçları) upload sırasında en az 500 ms'de bir güncellenir.
 - **Idempotency:** `(account, kind, idempotency_key)` kapsamında aynı istek →
@@ -56,14 +71,46 @@ REST/JSON API.** v0.1.0
   (forum), `supports_streaming`.
 - **Mesaj ve sohbet:** metin mesajı gönderimi (`send_message` job'ı), diyalog
   listesi, sohbet çözümleme, mesaj listesi (salt okunur).
+- **Forum konuları (topics):** forum gruplarında konu listeleme
+  (`GET /v1/chats/{chat}/topics`), tek konu (`GET /v1/chats/{chat}/topics/{topic_id}`)
+  ve konuya göre mesaj okuma (`GET /v1/messages?topic=ID`); `POST /v1/messages`
+  ve `POST /v1/uploads` gövdesinde `topic` ile konuya gönderim. Topic uçları
+  salt okunurdur (mesaj göndermez/silmez). Ayrıntı:
+  [Forum konuları (topics)](#forum-konuları-topics).
+- **Arama:** `GET /v1/search` — tüm sohbetlerde (global), bir sohbette veya bir
+  forum konusunda salt okunur mesaj arama. Ayrıntı: [Arama](#arama-search).
+- **Mükerrer ön kontrol:** `POST /v1/uploads/precheck` (senkron, salt okunur,
+  job oluşturmaz) caption/size/name + yerel SHA-256 defteriyle eşleşmeleri
+  raporlar; `POST /v1/uploads` gövdesinde `precheck:true` eşleşmede job
+  oluşturmadan **409 `DUPLICATE_UPLOAD`** döner. Ayrıntı:
+  [Mükerrer ön kontrol](#mükerrer-ön-kontrol-precheck).
+- **İndirme:** `POST /v1/downloads` — `message_link` veya `chat`+`message_id`
+  ile medya/dosyayı sunucudaki `dest_dir`'e indirir (`kind=download`,
+  `downloading` durumu; `.part` + atomik `os.replace`; çakışmada otomatik
+  sonek; iptal/retry; sha256 doğrulama). Ayrıntı: [İndirme](#indirme-downloads).
+- **Olaylar (webhook & SSE):** job terminal duruma geçince (`done`/`failed`/
+  `canceled`, dry-run dahil) eşleşen webhook'lara HMAC-SHA256 imzalı POST
+  (en fazla 3 deneme, at-least-once); `GET /v1/jobs/{id}/events` ile SSE akışı
+  (`event: job`, `event: end`). Webhook'lar REST iledir (MCP aracı yok, DELETE
+  ucu yok; devre dışı bırakma `enabled:false`). Ayrıntı:
+  [Olaylar: Webhook & SSE](#olaylar-webhook--sse).
+- **Yanıt (reply):** `POST /v1/messages` ve `POST /v1/uploads` gövdesine
+  `reply_to_message_id` ile belirli mesaja yanıt (forum'da `topic` ile birlikte
+  `top_msg_id`); sonuçta `reply_to`/`reply_to_message_id`/`reply_to_ok`.
+  Ayrıntı: [Yanıt (reply)](#yanıt-reply).
+- **Medya meta verisi:** mesaj/upload/job/search/webhook `document` alanlarında
+  `duration` (sn), `width`, `height`; upload sonucunda `file_sha256` +
+  `verification.duration/width/height`. Ayrıntı:
+  [Medya meta verisi](#medya-meta-verisi-durationwidthheight).
 - **Adil hata zarfı:** her yanıtta `request_id`; hata gövdesi
   `{ok:false, error:{code,message,retryable,details}, request_id}`; FastAPI'nin
   varsayılan `{"detail": ...}` gövdesi kullanılmaz.
 - **İptal / yeniden deneme:** `cancel` (kuyrukta anında; çalışırken parça
   bitince, mesaj gönderilmez) ve `retry` (failed/canceled → yeni job).
 - **AI dostu:** `/openapi.json` (OpenAPI 3.1.0, güvenlik şemalarıyla), `llms.txt`,
-  `docs/AI_KULLANIM.md`, stdlib Python istemcisi + CLI (`tgapi_client.py`),
-  MCP stdio sunucusu (`mcp_server.py`; 8 araç).
+  `docs/AI_KULLANIM.md`, stdlib Python istemcisi + CLI (`tgapi_client.py`;
+  `search`, `precheck`, `download`, `webhook`, `events` dahil), MCP stdio
+  sunucusu (`mcp_server.py`; **12 araç**).
 - **Güvenlik:** yalnızca `127.0.0.1`; API anahtarı (`X-API-Key` / Bearer,
   `compare_digest`); izinli kök dizinleri (`TGAPI_ALLOWED_ROOTS`) + path
   çözümleme; API anahtarı/session sırrı loglanmaz; **silme ucu yoktur**.
@@ -80,7 +127,8 @@ REST/JSON API.** v0.1.0
   AI ajanı / MCP istemci │  mcp_server.py  (stdio, JSON-RPC 2.0, stdlib)  │
   (DSH, Claude, Cursor)  │  tg_health · tg_list_accounts · tg_upload_file │
                          │  tg_send_message · tg_get_job · tg_wait_job    │
-                         │  tg_list_chats · tg_get_messages                │
+                         │  tg_list_chats · tg_get_messages · tg_list_topics │
+                         │  tg_search · tg_precheck_upload · tg_download  │
                          └───────────────────────┬───────────────────────┘
                                                  │ urllib (HTTP/JSON)
   İnsan / betik          ┌───────────────────────┴───────────────────────┐
@@ -95,7 +143,8 @@ REST/JSON API.** v0.1.0
 │   ├─ /v1/health  /v1/accounts[/{account}]                                               │
 │   ├─ /v1/uploads  /v1/messages (POST)  ──► job kaydı (idempotency + request_hash)        │
 │   ├─ /v1/jobs[/{id}[/wait|/cancel|/retry]]                                              │
-│   └─ /v1/chats[/{chat}]  /v1/messages (GET, salt okunur)                                │
+│   ├─ /v1/chats[/{chat}]  /v1/messages (GET, salt okunur; topic filtresi)                │
+│   └─ /v1/chats/{chat}/topics[/{topic_id}] (GET, salt okunur)                            │
 │                                                                                         │
 │  tgapi/worker.py  ── hesap başına kuyruk (max 1 eşzamanlı iş; fazlası queued)           │
 │  tgapi/db.py      ── SQLite (data/tgapi.sqlite3, tablo: jobs)  kalıcı job durumu        │
@@ -116,6 +165,13 @@ REST/JSON API.** v0.1.0
   istemciden geçer.
 - **Veri dizini (`data/`):** `tgapi.sqlite3` (job'lar, idempotency),
   `server.log`, `server.pid`, `tmp/`. Kalıcı değildir; `data/` git'e girmez.
+
+**Olay akışı (webhook/SSE):** worker bir job'ı terminal duruma geçirdiğinde
+(`done`/`failed`/`canceled`, dry-run dahil) eşleşen webhook'lara arka plan
+görevinde imzalı POST gider (`X-TGAI-Signature: sha256=<HMAC-SHA256(secret, raw_body)>`);
+teslimatlar `webhook_deliveries` tablosunda tutulur (en fazla 3 deneme).
+SSE ucu (`GET /v1/jobs/{id}/events`) aynı job durumunu `text/event-stream`
+olarak akıtır; webhook ve SSE worker'ı bloklamaz.
 
 ---
 
@@ -436,7 +492,6 @@ olarak üretilir; yanıt başlığında da döner. Hata ayıklamada bu değeri
 | GET | `/v1/accounts` | ✓ | Hesap listesi: `{items:[{id,label,default,session}], count}` |
 | GET | `/v1/accounts/{account}` | ✓ | Profil (Telegram'a bağlanır): `{id,label,user_id,first_name,username,premium,dc_id,server,max_parts,max_file_bytes}`; telefon dönmez |
 | POST | `/v1/uploads` | ✓ | Upload job'ı: yeni iş **202**, idempotent replay **200** (`X-Idempotent-Replay: true`); `data` = job |
-| POST | `/v1/messages` | ✓ | Metin mesajı job'ı: yeni iş **202**, replay **200**; `data` = job |
 | GET | `/v1/jobs` | ✓ | Filtre: `account`, `status`, `kind`, `limit` (1..100, vars. 20), `offset` → `{items, count, total, limit, offset}` (`count`=bu sayfa, `total`=filtre toplamı) |
 | GET | `/v1/jobs/{job_id}` | ✓ | Job durumu: `data` = job (`status`, `progress`, `result`, `error`, …) |
 | GET | `/v1/jobs/{job_id}/wait` | ✓ | `timeout_seconds` 0..600 (vars. 60); terminal olana kadar bekler → `{job, timed_out}`; süre dolarsa `timed_out:true`, HTTP 200 |
@@ -444,8 +499,30 @@ olarak üretilir; yanıt başlığında da döner. Hata ayıklamada bu değeri
 | POST | `/v1/jobs/{job_id}/retry` | ✓ | Yalnızca `failed`/`canceled` → yeni job (**202**, replay **200**); aksi `409 JOB_NOT_RETRYABLE`; `data` = yeni job |
 | GET | `/v1/chats` | ✓ | Diyalog listesi: `account`, `limit` (vars. 30), `query` → `{items:[{id,title,type,username,unread,last_message_date}], count}` |
 | GET | `/v1/chats/{chat}` | ✓ | Sohbet çözümle: `{id,title,type,username,is_forum?}` |
-| GET | `/v1/messages` | ✓ | Mesaj listesi (salt okunur): **`chat` zorunlu** (`me`/ID/`@kullanıcıadı`), `account`, `limit` (vars. 20), `offset_id` → `{items:[{id,date,sender_id,text,reply_to,media:{type,document:{id,size,name,mime,mime_type}|null,has_photo}}], count}` |
-| POST | `/v1/messages` | ✓ | Metin mesajı: `{account?, target, text, topic?, parse_mode?:"html"|"md"|null, silent?:false, idempotency_key?}` → 202 job |
+| GET | `/v1/chats/{chat}/topics` | ✓ | **Forum konuları** (salt okunur): `account`, `limit` (1..100, vars. 50), `q` → `{chat:{id,title,type,username,is_forum}, items:[TopicItem], count}`; sohbet forum değilse `400 NOT_A_FORUM` |
+| GET | `/v1/chats/{chat}/topics/{topic_id}` | ✓ | **Tek forum konusu** (salt okunur): `topic_id` int ≥ 1, `account` → `{chat, topic: TopicItem}`; yoksa `404 TOPIC_NOT_FOUND` |
+| GET | `/v1/messages` | ✓ | Mesaj listesi (salt okunur): **`chat` zorunlu** (`me`/ID/`@kullanıcıadı`), `account`, `limit` (vars. 20), `offset_id`, **`topic`** (forum konu ID'si; yalnız o konunun mesajları, sohbet forum değilse `400 NOT_A_FORUM`) → `{items:[{id,date,sender_id,text,reply_to,media:{type,document:{id,size,name,mime,mime_type,duration,width,height}|null,has_photo}}], count}` |
+| POST | `/v1/messages` | ✓ | Metin mesajı job'ı: `{account?, target, text, topic?, parse_mode?:"html"|"md"|null, silent?:false, reply_to_message_id?, idempotency_key?}` → yeni iş **202**, replay **200**; `data` = job |
+| GET | `/v1/search` | ✓ | **Mesaj arama** (salt okunur): `q` (zorunlu, 1..200), `account?`, `chat?`, `topic?` (yalnız `chat` ile; forum değilse `400 NOT_A_FORUM`), `limit` 1..100 (vars. 20), `offset_id?` → `{query, scope:{global,chat,topic}, items:[{chat, message}], count}` |
+| POST | `/v1/uploads/precheck` | ✓ | **Mükerrer ön kontrol** (senkron, salt okunur, job oluşturmaz): `{account?, target, topic?, caption?, file_path?, hash?, scan_limit?}` → `{exists, matches:[{source,message_id,job_id,date,caption,reasons,document}], scanned, target, topic, file, query}` |
+| POST | `/v1/downloads` | ✓ | **İndirme job'ı**: `{account?, message_link? | chat+message_id, dest_dir, filename?, idempotency_key?}` → **202** job (`kind=download`), replay **200**; `dest_dir` izinli kök altında; kaynak yok/çift → 422; geçersiz link `400 LINK_INVALID` |
+| GET | `/v1/jobs/{job_id}/events` | ✓ | **SSE** (`text/event-stream`): `timeout_seconds` 1..300 (vars. 120); `event: job` (public job JSON), terminalde `event: end` + `{job_id,status}`, süre dolarsa `event: timeout`, `: ping`; job yoksa 404 JSON zarfı |
+| GET | `/v1/webhooks` | ✓ | **Webhook listesi** (secret gizli): `{items:[{id,url,events,account,enabled,secret_set:true,created_at,updated_at}], count}` |
+| POST | `/v1/webhooks` | ✓ | **Webhook kaydı** (**201**): `{url (http/https), events? (job.done/job.failed/job.canceled; vars. üçü), secret? (>=8; yoksa üretilir), account?, enabled?}` → `data` = webhook + **`secret` düz metin yalnız bu yanıtta** |
+| GET | `/v1/webhooks/{webhook_id}` | ✓ | Tek webhook (secret gizli); yoksa `404 NOT_FOUND` |
+| PATCH | `/v1/webhooks/{webhook_id}` | ✓ | Güncelle: `{url?, events?, secret?, account?, enabled?}` (en az bir alan; **`enabled:false` = devre dışı**; DELETE ucu yok) |
+| POST | `/v1/webhooks/{webhook_id}/test` | ✓ | `webhook.test` olayı ile kayıtlı URL'ye **tek deneme POST** (5 sn timeout); teslim başarısız olsa da **200** `{delivered, status_code, error, duration_ms, event:"webhook.test", delivery_id}` |
+| GET | `/v1/webhooks/{webhook_id}/deliveries` | ✓ | Son teslimat kayıtları: `limit` 1..100 (vars. 20) → `{items:[{id,event,job_id,status,attempts,last_status_code,last_error,created_at,delivered_at}], count}` (yeni önce) |
+
+`v0.1.0`'da OpenAPI şemasında **22 yol** vardır (`/v1/messages` GET+POST;
+`/v1/webhooks` GET+POST; `/v1/webhooks/{webhook_id}` GET+PATCH; `/docs`,
+`/redoc`, `/openapi.json` doküman uçları ayrıca bulunur). Bu batch'te eklenen
+8 yol (`/v1/search`, `/v1/uploads/precheck`, `/v1/downloads`,
+`/v1/jobs/{job_id}/events`, `/v1/webhooks`, `/v1/webhooks/{webhook_id}`,
+`/v1/webhooks/{webhook_id}/test`, `/v1/webhooks/{webhook_id}/deliveries`) ve
+`messages`/`uploads` gövde alanları (`reply_to_message_id`, `precheck`) geriye
+dönük uyumludur; mevcut uçların veri şekilleri korunur. Toplam HTTP işlemi
+sayısı canlı `GET /openapi.json`'dan doğrulanır (bkz. [Katkı ve test](#katkı-ve-test)).
 
 ### `POST /v1/uploads` gövdesi
 
@@ -463,7 +540,9 @@ olarak üretilir; yanıt başlığında da döner. Hata ayıklamada bu değeri
   "concurrency": 8,                  // 1..32; yoksa TGAPI_DEFAULT_CONCURRENCY (8)
   "part_size_kb": 512,               // 128 | 256 | 512
   "dry_run": false,                  // true ise mesaj gönderilmez; target/topic yok sayılır
-  "idempotency_key": "abc123"        // opsiyonel 1..128 karakter
+  "idempotency_key": "abc123",       // opsiyonel 1..128 karakter
+  "reply_to_message_id": 450,        // opsiyonel: dosyayı bu mesaja yanıt olarak gönder
+  "precheck": true                   // opsiyonel: eşleşme varsa 409 DUPLICATE_UPLOAD (job yok)
 }
 ```
 
@@ -482,16 +561,25 @@ olarak üretilir; yanıt başlığında da döner. Hata ayıklamada bu değeri
 - `idempotency_key`: kapsam `(account, kind, key)`; aynı anahtar + aynı normalize
   gövde → mevcut job (200 + `X-Idempotent-Replay: true`); farklı gövde → 409
   `IDEMPOTENCY_CONFLICT`. `request_hash`: varsayılanlar doldurulduktan sonraki
-  normalize gövdenin SHA-256'sı.
+  normalize gövdenin SHA-256'sı. `reply_to_message_id` ve `precheck` hash'e
+  dahildir.
+- `precheck:true`: `dry_run=false` iken job oluşturulmadan önce
+  `POST /v1/uploads/precheck` kontrolü çalışır; eşleşme varsa **409
+  `DUPLICATE_UPLOAD`** (`details.matches`, `details.scanned`) döner, job
+  oluşmaz. `dry_run=true` iken `precheck` yok sayılır. Ayrıntı:
+  [Mükerrer ön kontrol](#mükerrer-ön-kontrol-precheck).
+- `reply_to_message_id`: verilirse dosya o mesaja yanıt olarak gönderilir
+  (`target` zorunlu; forum'da `topic` ile birlikte `top_msg_id` kurulur).
+  Ayrıntı: [Yanıt (reply)](#yanıt-reply).
 
 ### Job nesnesi
 
 ```json
 {
   "id": "job_1a2b3c4d5e6f",
-  "kind": "upload",                  // "upload" | "send_message"
+  "kind": "upload",                  // "upload" | "send_message" | "download"
   "account": "test",
-  "status": "running",               // queued | running | uploading | sending | done | failed | canceled
+  "status": "running",               // queued | running | uploading | downloading | sending | done | failed | canceled
   "created_at": "2026-12-16T01:00:00Z",
   "started_at": "2026-12-16T01:00:01Z",
   "finished_at": null,
@@ -516,13 +604,26 @@ terminal `done` durumda doludur.
 ```json
 {"message_id": 444, "chat_id": -1001234567890, "topic": 513,
  "document": {"id": 123, "size": 67108864, "mime_type": "video/x-matroska", "name": "bolum.mkv",
-              "has_video_attribute": true, "has_thumbnail": true},
+              "has_video_attribute": true, "has_thumbnail": true,
+              "duration": 3356.0, "width": 1280, "height": 720},
  "local_size": 67108864,
- "verification": {"size_ok": true, "remote_size": 67108864, "topic_ok": true,
-                  "reply_to": {"reply_to_msg_id": 513, "reply_to_top_id": 513}},
+ "file_sha256": "64-hex-sha256",
+ "reply_to": {"reply_to_msg_id": 450, "reply_to_top_id": null},
+ "reply_to_message_id": 450,
+ "verification": {"size_ok": true, "remote_size": 67108864, "topic_ok": null,
+                  "reply_to": {"reply_to_msg_id": 450, "reply_to_top_id": null},
+                  "reply_to_ok": true,
+                  "duration": 3356.0, "width": 1280, "height": 720,
+                  "local_sha256": "64-hex-sha256"},
  "upload_seconds": 3.4, "send_seconds": 0.2, "total_seconds": 3.6, "avg_mb_s": 18.5,
  "flood_waits": 0, "retries": 0}
 ```
+
+`file_sha256` / `verification.local_sha256`: yüklenen yerel dosyanın SHA-256'sı
+(64 hex); `upload_hashes` defterine yazılır → sonraki `precheck` hash eşleşmesi.
+`duration`/`width`/`height`: video/ses attribute'undan (yoksa `null`); `verification`
+içinde de aynı değerler döner. `reply_to_ok`: yalnız `reply_to_message_id`
+verildiyse `true`/`false`, verilmediyse `null` (eklenmeyebilir).
 
 `topic` verilmediyse `topic:null`, `topic_ok:null`. `topic_ok`: `reply_to_top_id ==
 topic` veya `reply_to_msg_id == topic` ise `true`; alanlar yoksa `null`;
@@ -533,7 +634,9 @@ uyuşmuyorsa `false` (iş yine `done`; `verification.topic_warning` eklenebilir)
 mesaj gönderilmez.
 
 **`send_message` sonucu:** `{"message_id": 445, "chat_id": ..., "topic": null,
-"date": "ISO", "reply_to": {...}|null}`.
+"date": "ISO", "reply_to": {...}|null, "reply_to_message_id": 450}` —
+`reply_to_message_id` yalnız istekte verildiyse echo edilir; `reply_to`
+`{reply_to_msg_id, reply_to_top_id}` biçimindedir.
 
 ### Örnek: hata zarfı
 
@@ -544,6 +647,774 @@ mesaj gönderilmez.
            "retryable": false,
            "details": {"allowed_roots": ["/home/kullanici", "/tmp"]}},
  "request_id": "req_a20ccac7"}
+```
+
+---
+
+## Forum konuları (topics)
+
+Telegram **forum gruplarında** konuları listelemek, tek bir konuyu görmek ve
+yalnızca bir konunun mesajlarını okumak için salt okunur uçlar. Sürüm `0.1.0`
+kalır; mevcut uçların veri şekilleri değişmez.
+
+### Ne işe yarar?
+
+- **Konu listesi:** `GET /v1/chats/{chat}/topics` — forum grubunun konuları
+  (`id`, `title`, `top_message`, `unread_count`, `closed`, `pinned`, `hidden`,
+  `date`, `icon_color`). `q` ile konu başlığında arama, `limit` (1..100,
+  vars. 50) ile sayfa boyutu.
+- **Tek konu:** `GET /v1/chats/{chat}/topics/{topic_id}` — `{chat, topic}`.
+- **Konuya göre mesaj:** `GET /v1/messages?chat=...&topic=ID&limit=...` —
+  yalnız o konunun mesajları; `topic` yoksa davranış eskisi gibi.
+- **Konuya gönderim (mevcut yazma uçları):** `POST /v1/messages` ve
+  `POST /v1/uploads` gövdesinde `topic` alanı `reply_to=topic` olarak
+  kullanılır (`topic` verildiğinde `target` zorunlu; `dry_run=true` iken yok
+  sayılır). **Test kuralı:** gruplara mesaj GÖNDERMEYİN; gerçek gönderim
+  yalnızca `me` hedefine. `topic` uçlarının kendisi salt okunurdur, mesaj
+  göndermez/silmez.
+
+**Topic ID = mesajlardaki `reply_to`:** bir konuya ait mesajların `reply_to`
+alanı konuyu gösterir (`{"reply_to_msg_id": 154, "reply_to_top_id": null}`
+veya `reply_to_top_id`). Konu ID'si konu listesindeki `id`'dir (örn. Sezon 06
+→ 154, Sezon 07 → 180). Akış: **listele → bir konu seç → `messages?topic=`
+ile oku** (veya bilinçliyse gönderimde `topic` ver).
+
+### Uçlar ve veri şekilleri
+
+`GET /v1/chats/{chat}/topics?account=&limit=50&q=`
+
+```json
+{"ok": true,
+ "data": {"chat": {"id": -1001234567001,
+                   "title": "Regular Show (Sürekli Dizi) | Türkçe Dublaj",
+                   "type": "supergroup", "username": null, "is_forum": true},
+          "items": [{"id": 180, "title": "🎬 Sezon 07", "top_message": 256,
+                     "unread_count": 0, "closed": false, "pinned": false,
+                     "hidden": false, "date": "2026-10-01T05:44:36Z",
+                     "icon_color": 9367192}],
+          "count": 8},
+ "request_id": "req_..."}
+```
+
+- `chat` mevcut kuralla çözümlenir (sayısal ID, `@kullanıcıadı`, `me`).
+  Forum grubu değilse **400 `NOT_A_FORUM`** (`retryable=false`).
+- `items`: Telegram'ın döndürdüğü sıra; `ForumTopicDeleted` öğeleri atlanır.
+  **General (id=1)** listede yer alabilir (Telegram sırasında sonda);
+  `count` Telegram'ın toplam sayısıdır → `len(items) != count` olabilir
+  (ör. 9 öğe, `count=8`).
+- `GET /v1/chats/{chat}/topics/{topic_id}` → `data: {chat, topic}`; konu
+  bulunamazsa **404 `TOPIC_NOT_FOUND`** (`retryable=false`).
+- `GET /v1/messages?chat=...&topic=ID` → mevcut `{items, count}` şekli aynen;
+  sohbet forum değilse **400 `NOT_A_FORUM`**; `topic` verilmezse eski davranış.
+- **Sınırlar:** topic listesi Telegram üyeliğine/iznine bağlıdır; erişilemeyen
+  grupta uygun hata döner. `a` hesabıyla test EDİLMEMİŞTİR (testler yalnızca
+  `test` hesabı); `me` forum grubu değildir (`NOT_A_FORUM`). v0.1'de silme
+  yoktur.
+
+### curl (salt okunur)
+
+```bash
+cd ~/tg-ai-panel/telegram-api
+export TGAPI_API_KEY="$(grep '^TGAPI_API_KEY=' .env | cut -d= -f2-)"
+B=http://127.0.0.1:8099
+
+# Konu listesi (Regular Show; 9 öğe: General + 8 sezon; count=8)
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/chats/-1001234567001/topics?limit=10" | python3 -m json.tool
+# Başlıkta arama
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/chats/-1001234567001/topics?q=Sezon%2007" | python3 -m json.tool
+# Tek konu (id=180 → "🎬 Sezon 07", top_message=256)
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/chats/-1001234567001/topics/180" | python3 -m json.tool
+# O konunun mesajları (Sezon 06 → topic=154; id'ler 255, 254, 179…)
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/messages?chat=-1001234567001&topic=154&limit=3" | python3 -m json.tool
+# İkinci forum grubu (Adventure Time; 13 öğe, count=12)
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/chats/-1001234567003/topics?limit=100" | python3 -m json.tool
+# Hata örnekleri: me forum değil → 400 NOT_A_FORUM; olmayan konu → 404 TOPIC_NOT_FOUND
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/chats/me/topics"
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/chats/-1001234567001/topics/999999"
+```
+
+### CLI (`tgapi_client.py`)
+
+```bash
+# İnsan çıktısı: tablo (ID, BAŞLIK, TOP_MSG, OKUNMAMIŞ, DURUM: kapalı/sabit/gizli)
+.venv/bin/python tgapi_client.py topics --chat -1001234567001 --limit 3
+# Tek konu detayı
+.venv/bin/python tgapi_client.py topics --chat -1001234567001 --topic-id 180
+# Başlıkta arama + tek satır JSON zarf (stdout temiz; betik/ajan için)
+.venv/bin/python tgapi_client.py topics --chat -1001234567001 --q "Sezon 07" --json
+# Adventure Time tüm konular (limit 100)
+.venv/bin/python tgapi_client.py topics --chat -1001234567003 --limit 100 --json
+# O konunun mesajları
+.venv/bin/python tgapi_client.py messages --chat -1001234567001 --topic 154 --limit 3
+# Hatalar: me → NOT_A_FORUM (çıkış 1); 999999 → TOPIC_NOT_FOUND (çıkış 1)
+.venv/bin/python tgapi_client.py topics --chat me
+.venv/bin/python tgapi_client.py topics --chat -1001234567001 --topic-id 999999 --json
+```
+
+- `topics --json` (ve `--topic-id` ile) diğer komutlarla aynı zarfı yazar:
+  başarı `{"ok":true,"data":...,"request_id":...}`, hata
+  `{"ok":false,"error":{...},"request_id":...}` — stdout yalnızca JSON.
+- `--json` yokken `topics` okunaklı tablo/detay yazar; `--topic-id` tek konu
+  detayı. Çıkış kodları: 0 başarılı, 1 API/ağ hatası, 2 kullanım hatası.
+
+### MCP (`mcp_server.py`)
+
+| Araç | Örnek girdi | Dönen `data` |
+|---|---|---|
+| `tg_list_topics` | `{"chat": "-1001234567001", "limit": 3}` | `{chat, items, count}` |
+| `tg_get_messages` | `{"chat": "-1001234567001", "topic": 154, "limit": 3}` | `{items, count}` (yalnız o konu) |
+
+- `tg_list_topics` (`chat` zorunlu; `account?`, `limit?` 1..100, `q?`):
+  salt okunur konu listesi. `chat=me` → `isError:true` + `NOT_A_FORUM`;
+  `chat` eksik/geçersiz → `isError:true` + `VALIDATION_ERROR`.
+- `tg_get_messages`'a `topic?` (int) eklendi; verilirse yalnız o konunun
+  mesajları döner; sohbet forum değilse `isError:true` + `NOT_A_FORUM`.
+  Gönderim araçlarında (`tg_send_message`, `tg_upload_file`) `topic` zaten
+  vardı; **testlerde gruplara göndermeyin**, hedef `me` olsun.
+- Hata semantiği aynı: API/doğrulama hatası `isError:true`; `tg_list_topics`
+  başarılı → `isError:false` + içerik JSON zarfı (`ok:true, data, request_id`).
+
+### Test kuralları (topic)
+
+- Yalnızca **salt okunur** çağrılar: `topics`, `topics/{id}`, `messages?topic=`.
+- Test forum grupları: `-1001234567001` (Regular Show) ve `-1001234567003`
+  (Adventure Time); `-1001234567002` forum değil (`NOT_A_FORUM` örneği).
+- Gruplara mesaj **GÖNDERİLMEZ**; `me` forum değildir; `a` hesabı kullanılmaz;
+  silme yoktur.
+- Doğrulama: `.venv/bin/python examples/mcp_test.py` (**47 kontrol**; 12 araç +
+  topic/arama/precheck okuma + `NOT_A_FORUM`/`VALIDATION_ERROR` hata yolları)
+  ve `examples/curl_examples.sh` (salt okunur topic/arama/precheck bölümleri).
+
+---
+
+## Arama (search)
+
+`GET /v1/search` — tüm sohbetlerde, tek bir sohbette veya bir forum konusunda
+**salt okunur** mesaj arar; mesaj göndermez/silmez. Bulunan mesajın `id`'si
+[yanıt](#yanıt-reply) (`reply_to_message_id`), [indirme](#indirme-downloads) veya
+[precheck](#mükerrer-ön-kontrol-precheck) için kullanılabilir.
+
+| Parametre | Zorunlu | Açıklama |
+|---|:---:|---|
+| `q` | ✓ | Arama metni, 1..200 karakter; boş → `422 VALIDATION_ERROR` |
+| `account` | — | Hesap ID'si (varsayılan hesap) |
+| `chat` | — | `me`, sayısal ID veya `@kullanıcıadı`; **verilmezse tüm sohbetlerde** (global) arar |
+| `topic` | — | Forum konu ID'si (int ≥ 1); **yalnız `chat` ile**; `chat` forum grubu değilse `400 NOT_A_FORUM`; `chat` yokken → `422` |
+| `limit` | — | 1..100 (varsayılan 20) |
+| `offset_id` | — | int ≥ 0; yalnız `chat` aramasında anlamlı (bu mesaj ID'sinden daha eski sonuçlar) |
+
+Yanıt `data`:
+
+```json
+{"query": "Eileen",
+ "scope": {"global": false,
+           "chat": {"id": -1001234567001, "title": "Regular Show", "type": "supergroup",
+                    "username": null, "is_forum": true},
+           "topic": 180},
+ "items": [{"chat": {"id": -1001234567001, "title": "Regular Show", "type": "supergroup",
+                     "username": null},
+            "message": {"id": 256, "date": "2026-10-01T15:04:28Z", "sender_id": 123,
+                        "text": "🎬 Regular Show - S07E14: The Eileen Plan\n🇹🇷 Türkçe Dublaj | 1080p/720p",
+                        "reply_to": {"reply_to_msg_id": 180, "reply_to_top_id": 180},
+                        "media": {"type": "video", "document": {"id": 590, "name": "…",
+                                  "size": 130249653, "mime": "video/mp4",
+                                  "duration": 3356.0, "width": 1280, "height": 720}}}}],
+ "count": 1}
+```
+
+- **Global arama** (`chat` yok): Telegram global araması; her öğe için sohbet
+  bilgisi çözülür (`scope.global=true`, `scope.chat=null`, `scope.topic=null`).
+- **Sohbet araması** (`chat` var): `scope.global=false`, `scope.chat` = sohbet
+  özeti; `message` öğeleri `GET /v1/messages` ile aynı `MessageItem` şeklindedir.
+- **Forum konusu araması** (`chat`+`topic`): forum grubunda o konuya daraltılır.
+  Bu kurulumda konu araması, konunun **son 200 mesajı** üzerinde yerel `q`
+  filtresiyle yapılır (sözleşme §13'ün izin verdiği geri düşüş); bu nedenle
+  konunun en eski (200'den fazla gerideki) mesajları sonuçta görünmeyebilir.
+- Hatalar: `q` boş/uzun → `422 VALIDATION_ERROR`; `topic` `chat`'siz → `422`;
+  forum olmayan sohbet + `topic` → `400 NOT_A_FORUM`; bilinmeyen hesap →
+  `404 ACCOUNT_UNKNOWN`; anahtarsız → `401 UNAUTHORIZED`.
+- **Sınırlar:** salt okunur; `q` 1..200 karakter; `limit` 1..100; sonuç sırası
+  Telegram'ın döndürdüğü sıradır; `a` hesabı test edilmedi; gruplara mesaj
+  gönderilmez.
+
+```bash
+# curl — global arama (tüm sohbetler)
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/search?q=Regular%20Show&limit=3" | python3 -m json.tool
+# Forum konusunda arama (Regular Show / Sezon 07; msg 256 beklenir)
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/search?q=Eileen&chat=-1001234567001&topic=180&limit=5" | python3 -m json.tool
+# Sohbette arama
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/search?q=TGAPI&chat=me&limit=3" | python3 -m json.tool
+```
+
+```bash
+# CLI — insan çıktısı (sohbet + mesaj özeti) veya --json zarf
+.venv/bin/python tgapi_client.py search --q "Regular Show" --limit 3
+.venv/bin/python tgapi_client.py search --q Eileen --chat -1001234567001 --topic 180 --json
+.venv/bin/python tgapi_client.py search --q "Regular Show" --chat -1001234567001 --limit 5 --offset-id 256
+# Hatalar: boş q / topic'siz chat → çıkış 2 (kullanım); API 422/400 → çıkış 1
+.venv/bin/python tgapi_client.py search --q ""
+```
+
+```jsonc
+// MCP — tg_search (salt okunur; 12 araçtan biri)
+{"name": "tg_search", "arguments": {"q": "Regular Show", "limit": 2}}
+{"name": "tg_search", "arguments": {"q": "Eileen", "chat": "-1001234567001", "topic": 180, "limit": 5}}
+// → isError:false, data: {query, scope, items:[{chat, message}], count}
+// q boş → isError:true + VALIDATION_ERROR
+```
+
+**Örnek akış — arama ile bölüm bul → mesaja yanıt:** `tg_search`/`search` ile
+bölüm mesajını bulun (`message.id`), sonra `tg_send_message`/`send --reply-to ID`
+veya `tg_upload_file`/`upload --reply-to ID` ile o mesaja yanıt verin
+([Yanıt (reply)](#yanıt-reply)).
+
+---
+
+## Mükerrer ön kontrol (precheck)
+
+Aynı bölümün/dosyanın gruba ikinci kez yüklenmesini önlemek için **salt okunur**
+ön kontrol. İki kullanım:
+
+1. `POST /v1/uploads/precheck` — senkron, salt okunur, **job oluşturmaz**;
+   eşleşmeleri ve nedenlerini raporlar.
+2. `POST /v1/uploads` gövdesinde `precheck:true` — `dry_run=false` iken job
+   oluşturulmadan önce aynı kontrol çalışır; eşleşme varsa **409
+   `DUPLICATE_UPLOAD`** döner, **job oluşmaz**. `dry_run=true` iken yok sayılır.
+
+İstek gövdesi (`POST /v1/uploads/precheck`):
+
+```json
+{"account": "test", "target": "-1001234567001", "topic": 180,
+ "caption": "🎬 Regular Show - S07E14: The Eileen Plan\n🇹🇷 Türkçe Dublaj | 1080p/720p",
+ "file_path": "/tmp/bolum.mp4", "hash": null, "scan_limit": 100}
+```
+
+- `target` zorunlu (`me` / sayısal ID / `@kullanıcıadı`); `topic?` (forum
+  grubu değilse `400 NOT_A_FORUM`); `caption?`; `file_path?` (mutlak, izinli
+  kök; varsa `name`/`size`/`sha256` hesaplanır; yoksa `400 FILE_NOT_FOUND`);
+  `hash?` (SHA-256 hex; `file_path` ile birlikteyse **dosyanın hash'i** esas
+  alınır; geçersiz biçim → `422 VALIDATION_ERROR`); `scan_limit` 1..200
+  (vars. 100).
+- **Telegram taraması:** hedefte (topic varsa o konuda) son `scan_limit` mesaj
+  taranır. Eşleşme nedenleri:
+  - `caption`: caption (trim + satır sonu/çoklu boşluk normalize) mesaj
+    metniyle birebir eşleşir;
+  - `size`: `file_path` boyutu, mesajdaki belge boyutuna eşit;
+  - `name`: `file_path` dosya adı, belge adına eşit (boyut da eşitse
+    `name`+`size` birlikte).
+- **Yerel hash defteri:** API üzerinden tamamlanan upload job'ları
+  `upload_hashes` tablosuna yazılır (`sha256, account, target, topic, job_id,
+  message_id, file_name, size, caption, created_at`). `file_path`/`hash`
+  verildiyse aynı `account+target+topic` kapsamında SHA-256 eşleşmesi
+  `reasons:["hash"]`, `source:"uploads"` ile raporlanır (eski, hash'i kayıtlı
+  olmayan mesajlar yalnız caption/size/name ile yakalanır).
+
+Yanıt `data`:
+
+```json
+{"exists": true,
+ "matches": [{"source": "telegram", "message_id": 256, "job_id": null,
+              "date": "2026-10-01T15:04:28Z",
+              "caption": "🎬 Regular Show - S07E14: The Eileen Plan\n🇹🇷 Türkçe Dublaj | 1080p/720p",
+              "reasons": ["caption"],
+              "document": {"id": 590, "name": "…", "size": 130249653, "mime": "video/mp4",
+                           "duration": 3356.0, "width": 1280, "height": 720}}],
+ "scanned": {"telegram_messages": 100, "local_uploads": 12},
+ "target": {"id": -1001234567001, "title": "Regular Show", "type": "supergroup", "is_forum": true},
+ "topic": 180,
+ "file": {"path": "/tmp/bolum.mp4", "name": "bolum.mp4", "size": 123, "sha256": "…"},
+ "query": {"caption": "…", "hash": null}}
+```
+
+`matches` en yeni önce sıralanır; `exists = len(matches) > 0`; `file` yoksa
+`null`. Salt okunur; mesaj göndermez; `me` ve gruplar taranabilir.
+
+**`precheck:true` + 409 örneği:**
+
+```bash
+# Aynı caption + aynı dosyayla upload (job oluşmaz; 409 DUPLICATE_UPLOAD)
+curl -s -X POST "$B/v1/uploads" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"file_path":"/tmp/bolum.mp4","target":"-1001234567001","topic":180,
+       "caption":"🎬 Regular Show - S07E14: The Eileen Plan\n🇹🇷 Türkçe Dublaj | 1080p/720p",
+       "precheck":true}'
+# → HTTP 409:
+# {"ok":false,"error":{"code":"DUPLICATE_UPLOAD","message":"…","retryable":false,
+#   "details":{"matches":[…],"scanned":{"telegram_messages":100,"local_uploads":12}}},
+#  "request_id":"req_…"}
+```
+
+- Hatalar: `DUPLICATE_UPLOAD` (409, `retryable=false`; `details.matches`,
+  `details.scanned`); `FILE_NOT_FOUND` (400); `NOT_A_FORUM` (400); geçersiz
+  `hash`/`scan_limit`/`target` yok → `422 VALIDATION_ERROR`; `PATH_NOT_ALLOWED`
+  (403). `precheck:true` + `target` yok → `TARGET_INVALID`/`422` (dry_run
+  değilse `target` zaten zorunlu).
+- **Sınırlar:** tarama yalnız son `scan_limit` (en çok 200) mesaj; `file_path`
+  verilmezse yalnız caption/hash ile bakılır; hash eşleşmesi yalnız API'den
+  geçmiş upload'ları kapsar; `caption` normalize edilir (birebir eşleşme,
+  bulanık eşleşme yok); salt okunur, `a` hesabı yok; testte gruplara mesaj
+  gönderilmez. `file_path`/`hash` yoksa eşleşme yalnız caption/size/name'e
+  dayanır.
+
+```bash
+# curl — önce msg 256 caption'ını al, sonra precheck (dosya farklı → caption eşleşmesi)
+CAP="$(curl -s -H "X-API-Key: $TGAPI_API_KEY" \
+  "$B/v1/messages?chat=-1001234567001&topic=180&limit=1" | \
+  python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; print(d["items"][0]["text"])')"
+printf 'ornek dosya\n' > /tmp/tgapi_precheck_ornek.bin
+python3 - "$CAP" <<'PY' > /tmp/tgapi_precheck_body.json
+import json,sys
+print(json.dumps({"target":"-1001234567001","topic":180,"caption":sys.argv[1],
+                  "file_path":"/tmp/tgapi_precheck_ornek.bin","scan_limit":100}, ensure_ascii=False))
+PY
+curl -s -X POST "$B/v1/uploads/precheck" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' --data-binary @/tmp/tgapi_precheck_body.json | python3 -m json.tool
+```
+
+```bash
+# CLI — okunaklı eşleşme raporu veya --json zarf
+.venv/bin/python tgapi_client.py precheck \
+  --path /tmp/tgapi_precheck_ornek.bin --target -1001234567001 --topic 180 \
+  --caption "🎬 Regular Show - S07E14: The Eileen Plan
+🇹🇷 Türkçe Dublaj | 1080p/720p"
+# yanlış caption → exists=false; me + olmayan caption → false
+.venv/bin/python tgapi_client.py precheck --path /tmp/tgapi_precheck_ornek.bin --target me --caption "olmayan"
+# upload: precheck + reply birlikte (eşleşmede 409 → çıkış 1, hata zarfı)
+.venv/bin/python tgapi_client.py upload --path /tmp/kucuk.bin --target me --precheck --wait
+```
+
+```jsonc
+// MCP — tg_precheck_upload (salt okunur) ve tg_upload_file(precheck=true)
+{"name": "tg_precheck_upload", "arguments": {
+  "file_path": "/tmp/tgapi_precheck_ornek.bin", "target": "-1001234567001",
+  "topic": 180, "caption": "…", "scan_limit": 100}}
+// → isError:false, data: {exists:true, matches:[…], scanned:{…}, file:{…sha256}, …}
+{"name": "tg_upload_file", "arguments": {
+  "file_path": "/tmp/kucuk.bin", "target": "me", "precheck": true}}
+// Eşleşme varsa API 409 DUPLICATE_UPLOAD → isError:true + details.matches + hint
+```
+
+---
+
+## İndirme (downloads)
+
+`POST /v1/downloads` — bir Telegram mesajındaki medya/dosyayı sunucudaki
+`dest_dir` dizinine **indirir** (async job, `kind="download"`, yeni durum
+`downloading`). Telegram'dan **silme yapmaz**; yalnız okur ve yerel diske yazar.
+
+İstek gövdesi:
+
+```json
+{"account": "test",
+ "message_link": "https://t.me/c/1234567001/256",
+ "chat": null, "message_id": null,
+ "dest_dir": "/tmp/indirilenler", "filename": null,
+ "idempotency_key": null}
+```
+
+- Kaynak: **ya** `message_link` **ya** `chat` + `message_id` (ikisi birlikte →
+  `422`; ikisi de yok → `422`). `message_link` biçimleri:
+  `https://t.me/c/<internal_id>/<msg_id>` → `chat=-100<internal_id>`;
+  `https://t.me/c/<internal_id>/<topic_id>/<msg_id>` → aynı sohbet, `msg_id`
+  son sayı; `https://t.me/<username>/<msg_id>` → `@username`;
+  `https://t.me/<username>/<topic_id>/<msg_id>` → `msg_id` son sayı. `http://`
+  ve şemasız `t.me/...` kabul; diğerleri **`400 LINK_INVALID`**.
+  `chat`+`message_id` mevcut `resolve_entity` + `get_messages(ids=[message_id])`
+  ile çözülür.
+- `dest_dir` zorunlu, mutlak, izinli kök altında; yoksa oluşturulur; dosya
+  ise `400 DEST_INVALID`; izin dışıysa `403 PATH_NOT_ALLOWED`.
+- `filename?` güvenli tek dosya adı (yol ayırıcı/`..` yok; güvenli değilse
+  `422 VALIDATION_ERROR`; yoksa belge adı veya `telegram_<chat>_<msg>.<uzantı>`).
+- Job: **`kind="download"`**, durumlar `queued → running → downloading →
+  done|failed|canceled`; hesap başına aynı kuyruk (upload/mesaj ile sıralı).
+  `POST /v1/downloads` → **202** + job (idempotent replay **200** +
+  `X-Idempotent-Replay: true`; request hash kaynak+dest+filename içerir).
+  `GET /v1/jobs?kind=download`, `/wait`, `/cancel`, `/retry` aynı şekilde
+  çalışır (`cancel`: indirme durur, geçici `.part` temizlenir; `retry`: yeni job).
+- İndirme: `iter_download(media, request_size=512*1024)` ile parça parça;
+  geçici dosya `dest_dir/.<name>.part-<job_id>`; tamamlanınca atomik
+  `os.replace`; hedef ad varsa **otomatik sonek** (`ad (1).ext`, `ad (2).ext`…)
+  — mevcut dosya ezilmez/silinmez. İlerleme: `progress.bytes_done/
+  bytes_total/percent/speed_mb_s`; `flood_waits`/`retry_count` uygun.
+- Sonuç `result`:
+
+```json
+{"source": {"chat": {"id": -1001234567001, "title": "Regular Show", "type": "supergroup"},
+            "message_id": 256, "message_link": null, "topic": null},
+ "path": "/tmp/indirilenler/foo.mp4", "file_name": "foo.mp4",
+ "size": 130249653, "bytes": 130249653, "sha256": "64-hex",
+ "media_type": "video", "duration": 3356.0, "width": 1280, "height": 720,
+ "dest_dir": "/tmp/indirilenler",
+ "verification": {"size_ok": true, "expected_size": 130249653, "sha256": "64-hex"}}
+```
+
+`message_link` verildiyse `source.message_link` echo edilir; `source.chat` tam
+sohbet profilidir (`{id,title,type,username,is_forum}`) ve link topic'liyse
+`source.topic` dolar. `chat`+`message_id` ise `source.chat`/`source.message_id`
+döner. Medya yoksa (metin/servis mesajı) job **`failed`** + `NO_MEDIA` (400
+eşdeğeri, `retryable=false`); mesaj bulunamazsa job **`failed`** +
+`MESSAGE_NOT_FOUND` (404 eşdeğeri, `retryable=false`; doğrudan HTTP 404
+zarfı değil, 202 job → failed); indirme hatası → `DOWNLOAD_FAILED` (502,
+`retryable=true`). Geçici `.part` dosya hata/iptalde silinir; hedef dosya
+yalnız tamamlanınca oluşur.
+
+> **Not:** `me`'deki mevcut küçük dosya mesajları (2048 B `.bin`; ör. 444–479
+> aralığı) indirme testi için uygundur. `NO_MEDIA` için `me`'deki bir metin
+> mesajı kullanılabilir. Büyük grup videosu (130 MB) indirmek isterseniz
+> `/tmp` altına indirin ve işiniz bitince dosyayı silin; **Telegram'dan silme
+> yoktur**.
+
+- Hatalar: `LINK_INVALID` (400), `DEST_INVALID` (400; `dest_dir` dosya),
+  `PATH_NOT_ALLOWED` (403), `NO_MEDIA` (job failed; 400 eşdeğeri),
+  `MESSAGE_NOT_FOUND` (job failed; 404 eşdeğeri), `DOWNLOAD_FAILED` (502,
+  `retryable=true`), güvenli olmayan `filename`/kaynak yok/çift → `422
+  VALIDATION_ERROR`. `/v1/downloads` anahtarsız → `401`.
+- **Sınırlar:** yalnız medya/belge içeren mesajlar; metin/servis mesajı
+  indirilemez; `dest_dir` izinli kökler altında olmalı (`~`, `/tmp`); hedef
+  dosya asla ezilmez (sonek); indirme `me` veya erişilebilir gruplardan salt
+  okumadır; Telegram'dan silme yoktur; `a` hesabı yoktur; testte gruplara
+  mesaj gönderilmez.
+
+```bash
+# curl — me'deki mevcut küçük dosya mesajını /tmp'ye indir (kaynak: chat+message_id)
+curl -s -X POST "$B/v1/downloads" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"chat":"me","message_id":444,"dest_dir":"/tmp/tgapi_indirilenler"}'
+# → 202 job (kind=download); bekle:
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/jobs/JOB_ID/wait?timeout_seconds=180" | python3 -m json.tool
+# message_link biçimi (t.me/c/<internal>/<msg> → chat=-100<internal>):
+curl -s -X POST "$B/v1/downloads" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"message_link":"https://t.me/c/1234567001/256","dest_dir":"/tmp/tgapi_indirilenler"}'
+# Hatalar: geçersiz link → 400 LINK_INVALID; kaynak yok → 422; izin dışı dizin → 403/400
+grep -n '9h\|10q\|10r\|10s' examples/curl_examples.sh   # curl_examples.sh --download / hata örnekleri
+```
+
+```bash
+# CLI — job oluştur + bekle; insan çıktısı path/size/sha256/doğrulama yazar
+.venv/bin/python tgapi_client.py download --chat me --message-id 444 \
+  --dest-dir /tmp/tgapi_indirilenler --wait
+.venv/bin/python tgapi_client.py download --message-link https://t.me/c/1234567001/256 \
+  --dest-dir /tmp/tgapi_indirilenler --wait --json
+# kaynak yok / ikisi birlikte → çıkış 2; API hatası → çıkış 1; job failed → çıkış 1
+.venv/bin/python tgapi_client.py download --dest-dir /tmp/tgapi_indirilenler
+# durum/izleme: jobs --kind download, wait JOB_ID, cancel JOB_ID, retry JOB_ID
+.venv/bin/python tgapi_client.py jobs --kind download --limit 5
+```
+
+```jsonc
+// MCP — tg_download (dest_dir zorunlu; message_link VEYA chat+message_id)
+{"name": "tg_download", "arguments": {
+  "chat": "me", "message_id": 444, "dest_dir": "/tmp/tgapi_indirilenler",
+  "wait_seconds": 120}}
+// → isError:false, data: {job: {status:"done", result:{path,size,sha256,…}}, timed_out:false}
+// Mesajda medya yoksa job failed NO_MEDIA → isError:false + job.status="failed" + job.error.code="NO_MEDIA"
+// Geçersiz link → API 400 LINK_INVALID → isError:true + hint
+```
+
+---
+
+## Olaylar: Webhook & SSE
+
+Job'lar terminal duruma geçtiğinde (`done`, `failed`, `canceled`; **dry-run
+dahil**, `kind=upload|send_message|download`) olay üretilir. İki tüketim yolu
+vardır: **webhook** (push; REST uçları) ve **SSE** (pull/akış). Webhook'lar
+için **MCP aracı yoktur** (REST/curl/Python); SSE için `tgapi_client.py events`
+ve `curl -N` kullanılabilir.
+
+### Webhook uçları (REST; DELETE yok)
+
+| Metot | Yol | Açıklama |
+|---|---|---|
+| `POST` | `/v1/webhooks` | Kayıt (**201**): `{url, events?, secret?, account?, enabled?}`; `secret` yalnız bu yanıtta düz metin döner |
+| `GET` | `/v1/webhooks` | Liste (`secret` gizli; `secret_set:true`) |
+| `GET` | `/v1/webhooks/{id}` | Tek webhook; yoksa `404 NOT_FOUND` |
+| `PATCH` | `/v1/webhooks/{id}` | `{url?, events?, secret?, account?, enabled?}`; `enabled:false` = devre dışı |
+| `POST` | `/v1/webhooks/{id}/test` | `webhook.test` olayı ile **tek deneme** POST (5 sn timeout); başarısız olsa da HTTP 200 + `delivered:false` |
+| `GET` | `/v1/webhooks/{id}/deliveries` | Son teslimatlar (`limit` 1..100, vars. 20); yeni önce |
+
+- **Kayıt doğrulama:** `url` zorunlu, `http://`/`https://` + host, ≤ 2048;
+  `events` alt kümesi `["job.done","job.failed","job.canceled"]` (varsayılan
+  üçü; bilinmeyen ad → `422`); `secret` ≥ 8 karakter (yoksa 24 byte hex
+  üretilir; < 8 → `422`); `account?` hesap ID'si veya `null` = tüm hesaplar
+  (bilinmeyen hesap → `404 ACCOUNT_UNKNOWN`); `enabled?` (vars. `true`).
+- **Eşleşme:** `enabled=true`, `account is null or account == job.account` ve
+  `event in events`. Terminal olmayan job'lar olay üretmez.
+- **Teslimat gövdesi** (JSON; **ham gövde** imzalanır):
+
+```json
+{"event": "job.done", "delivery_id": "dl_ab12cd34ef56", "created_at": "2026-12-16T12:40:00Z",
+ "job": { /* GET /v1/jobs/{id} data'sı (public job) */ }}
+```
+
+`webhook.test` gövdesi: `{"event":"webhook.test","delivery_id":"dl_…","created_at":"…","job":null}`.
+
+- **Başlıklar:** `Content-Type: application/json`,
+  `User-Agent: TG-AI-Panel-Webhook/0.1`, `X-TGAI-Event: <event>`,
+  `X-TGAI-Delivery: <delivery_id>`,
+  `X-TGAI-Signature: sha256=<hex>` — `hex = HMAC-SHA256(secret, ham_gövde)`.
+- **Teslimat:** **en fazla 3 deneme** (ilk + 2 tekrar; tekrar araları **1 sn**
+  ve **5 sn**; her deneme **5 sn** timeout). `2xx` = başarı; diğer durum/timeout
+  = başarısız. Kayıtlar `webhook_deliveries` tablosundadır; sunucu yeniden
+  başlarsa `pending` kalanlar devam eder (mümkünse). Teslimat job worker'ını
+  **bloklamaz** (arka plan). **At-least-once:** aynı olay için birden fazla
+  teslimat gelebilir; alıcı `X-TGAI-Delivery` (`delivery_id`) ile **idempotent**
+  davranmalıdır.
+- **Secret yalnız create yanıtında** düz metin döner; `GET`/`PATCH`/list
+  yanıtlarında gizlidir (`secret_set:true`). **Silme ucu yoktur**; devre dışı
+  bırakmak için `PATCH {"enabled":false}` kullanın (kayıt listede kalır;
+  devre dışı webhook'a job olayları teslim edilmez). `test` ucu `enabled`
+  durumundan bağımsız olarak kayıtlı URL'ye **tek deneme** POST atar
+  (`delivered:false` olsa da HTTP 200; doğrulanmış örnek: alıcı yokken
+  `delivered:false`, `status_code:null`, `error:"ConnectError: …"`).
+- Hatalar: `422 VALIDATION_ERROR` (url/events/secret), `404 NOT_FOUND`
+  (webhook yok), `404 ACCOUNT_UNKNOWN`, `405 METHOD_NOT_ALLOWED` (DELETE
+  denenirse), `401` anahtarsız.
+
+```bash
+# curl — kayıt (secret create'te düz metin döner; kaydedin)
+curl -s -X POST "$B/v1/webhooks" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"http://127.0.0.1:8765/hook","events":["job.done","job.failed"],
+       "secret":"en-az-8-karakterlik-sir","enabled":false}'
+# liste / tek kayıt / teslimatlar (secret gizli)
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/webhooks" | python3 -m json.tool
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/webhooks/wh_..." | python3 -m json.tool
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/webhooks/wh_.../deliveries?limit=5" | python3 -m json.tool
+# güncelle (en az bir alan) ve devre dışı bırak (silme yok)
+curl -s -X PATCH "$B/v1/webhooks/wh_..." -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' -d '{"events":["job.done"],"enabled":false}' | python3 -m json.tool
+# test teslimatı (gerçek POST atar; alıcı yoksa delivered:false, HTTP yine 200)
+curl -s -X POST "$B/v1/webhooks/wh_.../test" -H "X-API-Key: $TGAPI_API_KEY" | python3 -m json.tool
+```
+
+```bash
+# CLI — webhook REST komutları (MCP aracı yok)
+.venv/bin/python tgapi_client.py webhook list
+.venv/bin/python tgapi_client.py webhook create --hook-url http://127.0.0.1:8765/hook \
+  --events job.done --events job.failed --secret 'en-az-8-karakterlik-sir' --disabled
+.venv/bin/python tgapi_client.py webhook get wh_...
+.venv/bin/python tgapi_client.py webhook patch wh_... --events job.done --disabled
+.venv/bin/python tgapi_client.py webhook test wh_...          # gerçek POST (opt-in)
+.venv/bin/python tgapi_client.py webhook deliveries wh_... --limit 5
+# Not: genel `--url` API taban adresidir; webhook hedefi `--hook-url` ile verilir.
+```
+
+### Stremio indeks tetikleme örneği (webhook + HMAC doğrulama)
+
+Amaç: bir bölüm `me`'ye veya bir gruba yüklendiğinde (veya indirildiğinde)
+`job.done` olayını alıp Stremio/indeks kütüphanesine eklemek. Akış:
+
+1. Yerel alıcıyı başlatın (bu depodaki örnek; HMAC doğrular, `job.done` +
+   `kind=upload|download` için Stremio tetikleme satırlarını basar):
+   `.venv/bin/python examples/webhook_receiver.py --register --events job.done --timeout 120`
+   (`--register` webhook'u oluşturur, URL `http://127.0.0.1:8765/hook`, secret
+   üretir; çıkışta `PATCH enabled:false` yapar — silme yok).
+2. Bir upload job'ı tamamlanınca (gerçek kullanıcı akışı; testte dry-run da
+   `job.done` üretir) API alıcıya POST atar; alıcı imzayı doğrular, gövdeyi
+   işler ve `200 {"ok":true}` döner. İlk denemeler 500/401 dönerse API 1 sn ve
+   5 sn sonra tekrar dener (toplam 3 deneme).
+3. Kendi alıcınızda doğrulama (stdlib; **ham gövde** üzerinden):
+
+```python
+import hashlib, hmac, json
+
+def verify_tgai_signature(secret: str, raw_body: bytes, signature_header: str) -> bool:
+    """X-TGAI-Signature: sha256=<hex> → HMAC-SHA256(secret, raw_body)."""
+    value = signature_header.strip()
+    if value.lower().startswith("sha256="):
+        value = value[len("sha256="):]
+    expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, value.lower())
+
+# Örnek alıcı (http.server / FastAPI / Flask fark etmez):
+# raw_body = istek gövdesinin HAM baytları (JSON'u yeniden serialize ETMEYİN!)
+# if not verify_tgai_signature(SECRET, raw_body, headers["X-TGAI-Signature"]):
+#     return 401  # sahte/değiştirilmiş istek; API yeniden dener
+payload = json.loads(raw_body)               # {"event","delivery_id","created_at","job"}
+if payload.get("event") == "job.done" and payload["job"].get("kind") in ("upload", "download"):
+    result = payload["job"].get("result") or {}
+    item = {                                  # Stremio/indeks kaydı için örnek alanlar
+        "id": payload["job"]["id"],
+        "file_name": result.get("file_name") or (result.get("document") or {}).get("name"),
+        "size": result.get("size") or result.get("bytes"),
+        "duration": result.get("duration"),
+        "width": result.get("width"), "height": result.get("height"),
+        "message_id": result.get("message_id") or (result.get("source") or {}).get("message_id"),
+        "chat_id": result.get("chat_id") or ((result.get("source") or {}).get("chat") or {}).get("id"),
+        "sha256": result.get("file_sha256") or result.get("sha256"),
+    }
+    # TODO: kendi indeks/kütüphane çağrınız (ör. Stremio addon kataloğunuza ekleme).
+    # Aynı delivery_id iki kez gelebilir → idempotent yazın (delivery_id'yi anahtar yapın).
+```
+
+Örnek `job.done` gövdesi (upload; alanlar `result` şekline göre değişir):
+
+```json
+{"event": "job.done", "delivery_id": "dl_ab12cd34ef56", "created_at": "2026-12-16T12:40:00Z",
+ "job": {"id": "job_1a2b3c4d5e6f", "kind": "upload", "account": "test", "status": "done",
+         "request": {"file_path": "/tmp/bolum.mp4", "target": "me", "caption": "…"},
+         "result": {"message_id": 450, "chat_id": "me", "target": "me",
+                    "document": {"id": 590, "name": "bolum.mp4", "size": 130249653,
+                                 "mime": "video/mp4", "duration": 3356.0,
+                                 "width": 1280, "height": 720},
+                    "file_sha256": "64-hex", "local_size": 130249653,
+                    "verification": {"size_ok": true, "duration": 3356.0,
+                                     "width": 1280, "height": 720},
+                    "upload_seconds": 3.4, "avg_mb_s": 18.5}}}
+```
+
+- **Sınırlar:** at-least-once (idempotent alıcı); en fazla 3 deneme (1 sn, 5 sn
+  arayla), 5 sn timeout; secret yalnız create'te düz metin; GET/PATCH gizli;
+  silme ucu yok; `test` yalnız tek deneme atar (retry yok); webhook'lar
+  `127.0.0.1` yerel alıcıyla test edilir; dış ağa çıkmak kullanıcının URL'sine
+  bağlıdır; `a` hesabı webhook'ları test edilmedi (hesap eşleşmesi `test`
+  job'larıyla doğrulanır); testte gruplara mesaj gönderilmez.
+
+### SSE — `GET /v1/jobs/{job_id}/events`
+
+- **Auth zorunlu** (`X-API-Key` / Bearer). Tarayıcı `EventSource` API'si özel
+  başlık gönderemez; bu nedenle `curl -N -H`, `fetch` (stream) veya
+  `tgapi_client.py events` kullanın (EventSource ile doğrudan kullanılamaz;
+  API anahtarını query'ye koymayın).
+- Query: `timeout_seconds` 1..300 (vars. 120). Job yoksa stream başlamadan
+  **404 JSON zarfı** döner; anahtarsız **401**.
+- Yanıt `text/event-stream`: hemen `event: job` + `data: <public job JSON>`;
+  her değişimde (veya en geç ~1 sn'de bir) `event: job`; terminal durumda son
+  `event: job` + `event: end` + `data: {"job_id":"…","status":"done|failed|canceled"}`
+  ve akış kapanır. Süre dolarsa `event: timeout` +
+  `data: {"job_id":"…","status":"…"}`. Bağlantı açıkken ~10 sn'de bir
+  `: ping` yorumu. İstemci bağlantıyı kesince görev sonlanır.
+- Job şekli `GET /v1/jobs/{id}` ile aynıdır (public job). SSE ile webhook
+  birlikte kullanılabilir; ikisi de job worker'ını bloklamaz.
+
+```bash
+# curl -N — dry-run job başlat, sonra SSE akışını canlı izle (mesaj GÖNDERİLMEZ)
+.venv/bin/python tgapi_client.py upload --path /tmp/tgapi_dry32.bin --dry-run --json   # job id
+curl -N -s -H "X-API-Key: $TGAPI_API_KEY" -H 'Accept: text/event-stream' \
+  "$B/v1/jobs/JOB_ID/events?timeout_seconds=60"
+# örnek akış:
+# event: job
+# data: {"id":"job_…","kind":"upload","status":"running",…}
+#
+# event: job
+# data: {"id":"job_…","status":"done","result":{…}}
+#
+# event: end
+# data: {"job_id":"job_…","status":"done"}
+```
+
+```bash
+# CLI — SSE akışını ham satırlar halinde yazar (curl -N gibi); çıkış 0 yalnız end=done
+.venv/bin/python tgapi_client.py events job_1a2b3c4d5e6f --timeout-seconds 60
+# opt-in curl örneği (dry-run job + curl -N): bash examples/curl_examples.sh --sse
+```
+
+---
+
+## Yanıt (reply)
+
+`POST /v1/messages` ve `POST /v1/uploads` gövdesine **`reply_to_message_id`**
+(int ≥ 1) eklenir; mesaj/dosya o mesaja yanıt olarak gönderilir.
+
+- Davranış: `reply_to = InputReplyToMessage(reply_to_msg_id=reply_to_message_id,
+  top_msg_id=topic)` (forum + topic birlikteyse); yalnız `reply_to_message_id`
+  varsa `reply_to=reply_to_message_id`; yalnız `topic` varsa mevcut davranış
+  (`reply_to=topic`). `reply_to_message_id` idempotency hash'ine ve job
+  `request`'ine dahildir.
+- `POST /v1/messages` job sonucu: `result.reply_to`
+  (`{reply_to_msg_id, reply_to_top_id}` | `null`) ve `result.reply_to_message_id`
+  (echo). `POST /v1/uploads` sonucu: `result.reply_to`, `result.reply_to_message_id`
+  ve `reply_to_message_id` verildiyse `verification.reply_to_ok` (bool;
+  `reply_to_msg_id == reply_to_message_id` veya `reply_to_top_id ==
+  reply_to_message_id`); verilmediyse `reply_to_ok: null`.
+- `me` hedefinde yanıt canlı test edilir; forum'da `topic` + `reply_to_message_id`
+  kombinasyonu `top_msg_id` ile kurulur (canlı gönderim testi yapılmaz; gruplara
+  test mesajı gönderilmez; birim/şema doğrulanır). Geçersiz mesaj ID'si job
+  **`failed`** + `MESSAGE_NOT_FOUND` (404 eşdeğeri) olur; mesaj gönderilmez.
+  `a` hesabı yoktur.
+- Yanıtlanacak mesaj ID'sini `GET /v1/messages`, `GET /v1/search` veya
+  `tg_get_messages`/`tg_search` ile bulabilirsiniz.
+
+```bash
+# curl — me'deki bir mesaja yanıt (önce mesaj ID'sini bul: GET /v1/messages?chat=me&limit=5)
+curl -s -X POST "$B/v1/messages" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"target":"me","text":"TGAPI yanıt testi","reply_to_message_id":450}'
+# → 202 job; wait sonrası result.reply_to.reply_to_msg_id == 450, result.reply_to_message_id == 450
+curl -s -X POST "$B/v1/uploads" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"file_path":"/tmp/kucuk.txt","target":"me","caption":"yanıtlı dosya","reply_to_message_id":450}'
+# → result.reply_to + result.reply_to_message_id=450 + verification.reply_to_ok=true
+```
+
+```bash
+# CLI
+.venv/bin/python tgapi_client.py send --target me --text "TGAPI yanıt testi" --reply-to 450 --wait
+.venv/bin/python tgapi_client.py upload --path /tmp/kucuk.txt --target me --caption "yanıtlı dosya" \
+  --reply-to 450 --precheck --wait
+# Not: --reply-to verildiğinde --target zorunludur (yoksa çıkış 2).
+```
+
+```jsonc
+// MCP — tg_send_message / tg_upload_file reply_to_message_id alanı
+{"name": "tg_send_message", "arguments": {"target": "me", "text": "yanıt", "reply_to_message_id": 450, "wait_seconds": 60}}
+{"name": "tg_upload_file", "arguments": {"file_path": "/tmp/kucuk.txt", "target": "me",
+  "reply_to_message_id": 450, "precheck": true, "wait_seconds": 120}}
+// → isError:false; job.result.reply_to / reply_to_message_id / verification.reply_to_ok
+```
+
+**Sınırlar:** canlı yanıt testi yalnızca `me` hedefinde; forum `topic` +
+`reply_to_message_id` kombinasyonu canlı test edilmedi (gruplara test mesajı
+yok); `reply_to_message_id` ≥ 1; geçersiz ID → job `failed`; silme yoktur.
+
+---
+
+## Medya meta verisi (duration/width/height)
+
+ffprobe'a gitmeden video/ses doğrulaması için `document` alanlarına
+**`duration`** (float|null, saniye), **`width`** (int|null), **`height`**
+(int|null) eklenir. Yeni uç yoktur; mevcut yanıtlar zenginleştirilir:
+
+- `GET /v1/messages` → `media.document.duration/width/height` (video:
+  `DocumentAttributeVideo`; ses: `DocumentAttributeAudio.duration`; yoksa
+  `null`). Mevcut `has_video_attribute`/`id`/`size`/`name`/`mime` korunur.
+- `POST /v1/uploads` sonucu: `result.document` aynı alanları içerir;
+  `result.verification` alanlarına `duration`, `width`, `height` eklenir;
+  `result.file_sha256` (64 hex) ve `result.verification.local_sha256` eklenir.
+- `GET /v1/jobs/{id}`, `GET /v1/search`, webhook job payload'ı aynı `document`
+  alanlarını taşır; `GET /v1/downloads` sonucu `result.duration/width/height`
+  (indirilen medyanın meta verisi) içerir.
+
+```bash
+# curl — topic 180'deki msg 256 (video): duration/width/height
+curl -s -H "X-API-Key: $TGAPI_API_KEY" \
+  "$B/v1/messages?chat=-1001234567001&topic=180&limit=1" | python3 -m json.tool
+```
+
+```json
+{"items": [{"id": 256, "date": "…", "sender_id": 123, "text": "🎬 Regular Show …",
+  "reply_to": {"reply_to_msg_id": 180, "reply_to_top_id": 180},
+  "media": {"type": "video",
+            "document": {"id": 590, "name": "…", "size": 130249653, "mime": "video/mp4",
+                         "has_video_attribute": true,
+                         "duration": 3356.0, "width": 1280, "height": 720}}}],
+ "count": 1}
+```
+
+- `duration`: video süresi (saniye, ondalıklı olabilir); ses dosyasında süre;
+  yoksa `null`. `width`/`height`: video çözünürlüğü; yoksa `null`. Metin/servis
+  mesajlarında `media`/`document` yoktur; video olmayan belgede bu alanlar
+  `null` olabilir.
+- **Sınırlar:** değerler Telegram'ın belge attribute'undan gelir (yeniden
+  ffprobe çalıştırılmaz); `as=document` ile gönderilen videoda attribute
+  olmayabilir → `null`; alanlar geriye dönük uyumludur.
+
+```bash
+# CLI — messages/search çıktısında document alanları görünür
+.venv/bin/python tgapi_client.py messages --chat -1001234567001 --topic 180 --limit 1 --json
+.venv/bin/python tgapi_client.py search --q Eileen --chat -1001234567001 --topic 180 --json
+# MCP: tg_get_messages / tg_search → data.items[].media.document.duration/width/height
 ```
 
 ---
@@ -564,8 +1435,17 @@ POST ───► │ queued  │ ─────────────► │
                │                                                          ┌────────┐
                └───────────────────────────────────────────────────────── │  done  │
                                                                           └────────┘
+
+  download: queued → running → downloading → done | failed | canceled
+  (send_message: queued → running → done | failed; dry-run: queued → running → done)
 ```
 
+- Job türleri: `upload`, `send_message`, `download`. `download` job'ı
+  `downloading` durumundan geçer ([İndirme](#indirme-downloads)); upload
+  `uploading`, mesaj `sending` durumundan geçer. Terminal durumlar
+  (`done`/`failed`/`canceled`) eşleşen webhook'lara olay üretir
+  ([Olaylar: Webhook & SSE](#olaylar-webhook--sse)); dry-run job'lar da
+  `done` olayı üretir.
 - `send_message`: `queued → running → done | failed`.
 - **Hesap başına eşzamanlı iş:** `TGAPI_MAX_CONCURRENT_JOBS_PER_ACCOUNT` (vars.
   1). Fazlası `queued` bekler. Farklı hesaplar birbirini bekletmez.
@@ -608,6 +1488,15 @@ POST ───► │ queued  │ ─────────────► │
 | `JOB_NOT_CANCELABLE` | 409 | false | Job zaten terminal; güncel durumu okuyun. |
 | `JOB_NOT_RETRYABLE` | 409 | false | Yalnızca `failed`/`canceled` job'lar retry edilebilir. |
 | `TARGET_INVALID` | 400 | false | Hedef çözümlenemedi (`me` | sayısal ID | `@kullanıcıadı`). |
+| `NOT_A_FORUM` | 400 | false | Topic ucu/işlemi forum grubu olmayan sohbete uygulandı (`me`, normal grup/kanal). `tg_list_topics` ve `topic` yalnızca forum gruplarında; `topic` listesini `GET /v1/chats/{chat}` → `is_forum` veya `topics` ile doğrulayın. |
+| `TOPIC_NOT_FOUND` | 404 | false | Forum konusu bulunamadı (`GET /v1/chats/{chat}/topics/{topic_id}`). Konu ID'sini `topics` listesiyle karşılaştırın. |
+| `DUPLICATE_UPLOAD` | 409 | false | `POST /v1/uploads` `precheck:true` iken hedefte eşleşme bulundu; **job oluşmadı**. `details.matches` (nedenler: caption/size/name/hash) ve `details.scanned` alanlarına bakın; yeni kopya gerçekten isteniyorsa `precheck` olmadan (veya yeni `idempotency_key` ile) tekrar deneyin. Ayrıntı: [Mükerrer ön kontrol](#mükerrer-ön-kontrol-precheck). |
+| `NO_MEDIA` | job error (400 eşdeğeri) | false | İndirme kaynağı mesajda medya/belge yok (metin/servis mesajı). `media` alanı dolu bir mesaj seçin (`GET /v1/messages`). Job `failed` olur (`isError:false` MCP'de). |
+| `LINK_INVALID` | 400 | false | `message_link` desteklenen biçimde değil. Kabul: `https://t.me/c/<internal>/<msg>`, `https://t.me/c/<internal>/<topic>/<msg>`, `https://t.me/<kullanıcıadı>/<msg>`, `https://t.me/<kullanıcıadı>/<topic>/<msg>` (http/https veya şemasız). |
+| `DEST_INVALID` | 400 | false | `dest_dir` var olan bir **dosya** (dizin değil). `filename` güvenli tek ad değilse (yol ayırıcı/`..`) → `422 VALIDATION_ERROR`; kök dışı `dest_dir` → `403 PATH_NOT_ALLOWED`. |
+| `MESSAGE_NOT_FOUND` / `NOT_FOUND` | job failed (404 eşdeğeri) / 404 | false | Kaynak mesaj bulunamadı: indirmede `chat`/`message_id` veya link (`POST /v1/downloads` job `failed` + `MESSAGE_NOT_FOUND`, 404 eşdeğeri); yanıtta geçersiz `reply_to_message_id` (job `failed` + `MESSAGE_NOT_FOUND`, mesaj gitmez); webhook/konu gibi doğrudan kayıt yokluğunda 404 zarfı (`NOT_FOUND`). |
+| `DOWNLOAD_FAILED` | 502 | **true** | İndirme sırasında ağ/medya hatası; `.part` temizlenir. `retry` veya yeni `POST /v1/downloads` ile tekrar deneyin. |
+| `METHOD_NOT_ALLOWED` | 405 | false | Bu yolda o metot yok: örn. webhook silme (`DELETE /v1/webhooks/{id}`) — silme ucu yoktur, `PATCH {"enabled":false}` kullanın. |
 | `VIDEO_METADATA_FAILED` | 400 | false | `as=video` için `ffprobe` başarısız; `as=auto`/`document` deneyin. |
 | `FLOOD_WAIT` | 429 | **true** | Telegram flood beklemesi (`TGAPI_MAX_FLOOD_WAIT_S` üstü). Bekleyip `retry` veya yeni istekle deneyin. |
 | `UPLOAD_FAILED` | 502 | **true** | Yükleme/bağlantı hatası; backoff ile tekrar deneyin. |
@@ -618,7 +1507,16 @@ POST ───► │ queued  │ ─────────────► │
 İstemci/MCP tarafı ek kodlar: `CONNECTION_ERROR` (retryable=true — sunucu kapalı),
 `TIMEOUT` (true), `CONFIG_ERROR` (false — API anahtarı yok), `INVALID_RESPONSE`
 (true — yanlış port/URL), `USAGE_ERROR` (false — CLI kullanım hatası),
-`UNKNOWN_TOOL` / `INVALID_ARGUMENTS` (false — MCP).
+`UNKNOWN_TOOL` / `INVALID_ARGUMENTS` / `VALIDATION_ERROR` (false — MCP; son
+ikisi araç argümanı doğrulaması HTTP'ye gitmeden döner). Webhook `test` ucu
+teslim başarısız olsa da HTTP 200 + `delivered:false` döner (hata zarfı değil);
+webhook silme ucu yoktur (DELETE → 405).
+
+> **Yeni hata kodları (bu batch):** `DUPLICATE_UPLOAD`, `NO_MEDIA`,
+> `LINK_INVALID`, `DEST_INVALID`, `DOWNLOAD_FAILED` (+ `MESSAGE_NOT_FOUND`).
+> `NO_MEDIA`/`MESSAGE_NOT_FOUND` çoğunlukla **job `failed`** olarak gelir
+> (`isError:false`); `LINK_INVALID`/`DEST_INVALID`/`DUPLICATE_UPLOAD` ise
+> doğrudan 4xx zarfıdır (`isError:true`).
 
 > **AI/otomasyon için:** yalnızca `retryable=true` hatalarda artan backoff (2, 4,
 > 8… sn, en fazla 6 deneme) uygulayın; `retryable=false` ise isteği düzeltin.
@@ -631,8 +1529,10 @@ POST ───► │ queued  │ ─────────────► │
 - **[llms.txt](llms.txt)** — AI/LLM için kısa özet, uç listesi, hata kodları,
   MCP araçları ve dosya bağlantıları (tek dosyada).
 - **[docs/AI_KULLANIM.md](docs/AI_KULLANIM.md)** — adım adım akış (health →
-  dry_run → upload → wait → doğrulama), idempotency, hata/retry tablosu,
-  yasaklar, örnek curl/Python/MCP çağrıları, örnek prompt'lar.
+  dry_run → upload → wait → doğrulama), **arama ile bölüm bulma → yanıt**,
+  **precheck → upload**, **webhook/SSE ile otomasyon (Stremio)**, **indirme**,
+  medya doğrulaması, idempotency, hata/retry tablosu, yasaklar, örnek
+  curl/Python/MCP çağrıları, örnek prompt'lar.
 - **[docs/openapi.json](docs/openapi.json)** — OpenAPI 3.1.0; LLM'ler veya
   kod üreticileri doğrudan okuyabilir (güvenlik şemaları: `ApiKeyAuth`,
   `BearerAuth`).
@@ -642,8 +1542,10 @@ POST ───► │ queued  │ ─────────────► │
   çağırabileceği CLI (`--json` ile makine okunur çıktı, çıkış kodları 0/1/2).
 
 **Altın kurallar (özet):** silme yok; testte yalnızca `test` hesabı; gerçek
-gönderim yalnızca `me`; büyük dosyada önce `dry_run`; 2 GiB/4 GiB sınırı; aynı
-hesapta tek iş; yalnızca `retryable=true` hatalarda tekrar; API anahtarını
+gönderim yalnızca `me`; gruplara test mesajı gönderme (search/topics/precheck
+salt okunur); büyük dosyada önce `dry_run`; mükerrer kontrol için `precheck`;
+2 GiB/4 GiB sınırı; aynı hesapta tek iş; yalnızca `retryable=true` hatalarda
+tekrar; webhook'ta `X-TGAI-Delivery` ile idempotent ol; API anahtarını
 sızdırma. Tam liste: [AI_KULLANIM.md §2](docs/AI_KULLANIM.md#2-altın-kurallar-ihlal-etmeyin).
 
 ---
@@ -686,7 +1588,7 @@ TGAPI_URL=http://127.0.0.1:8099 TGAPI_API_KEY="$(grep '^TGAPI_API_KEY=' .env | c
 | `initialize` | İstemcinin `protocolVersion` değerini **yankılar**; yoksa `"2024-11-05"`. `capabilities.tools`, `serverInfo {name:"tg-ai-panel", version:"0.1.0"}`, `instructions` döner. |
 | `notifications/initialized` | Bildirim; **yanıt yok**. (Tüm bildirimler yanıtsızdır.) |
 | `ping` | `{}` döner. |
-| `tools/list` | 8 araç + JSON Schema girdileri. |
+| `tools/list` | 12 araç + JSON Schema girdileri. |
 | `tools/call` | `{content:[{type:"text", text:"<JSON>"}], isError: bool}`. Bilinmeyen araç/eksik argüman → `isError:true` + açıklayıcı JSON. |
 | `resources/list`, `resources/templates/list`, `prompts/list` | Boş listeler (istemci uyumluluğu). |
 | Bilinmeyen metot | JSON-RPC `-32601`; geçersiz JSON `-32700`; geçersiz istek `-32600`. |
@@ -697,17 +1599,33 @@ TGAPI_URL=http://127.0.0.1:8099 TGAPI_API_KEY="$(grep '^TGAPI_API_KEY=' .env | c
 |---|---|---|---|
 | `tg_health` | — | — | health verisi (`status`, `aes_backend`, `accounts`, `jobs`…) |
 | `tg_list_accounts` | — | `account` | hesap listesi; `account` verilirse profil (bağlanır) |
-| `tg_upload_file` | `file_path` | `target`, `topic`, `caption`, `account`, `as`, `concurrency`, `part_size_kb`, `thumbnail`, `parse_mode`, `supports_streaming`, `dry_run`, `idempotency_key`, `wait_seconds` | job; `wait_seconds>0` ise `{job, timed_out}` |
-| `tg_send_message` | `target`, `text` | `topic`, `account`, `parse_mode`, `silent`, `idempotency_key`, `wait_seconds` | job; `wait_seconds>0` ise `{job, timed_out}` |
+| `tg_upload_file` | `file_path` | `target`, `topic`, `caption`, `account`, `as`, `concurrency`, `part_size_kb`, `thumbnail`, `parse_mode`, `supports_streaming`, `dry_run`, `idempotency_key`, `precheck`, `reply_to_message_id`, `wait_seconds` | job; `wait_seconds>0` ise `{job, timed_out}`; `precheck=true` + eşleşme → `isError:true` + `DUPLICATE_UPLOAD` |
+| `tg_send_message` | `target`, `text` | `topic`, `account`, `parse_mode`, `silent`, `idempotency_key`, `reply_to_message_id`, `wait_seconds` | job; `wait_seconds>0` ise `{job, timed_out}` |
 | `tg_get_job` | `job_id` | — | job |
 | `tg_wait_job` | `job_id` | `timeout_seconds` (vars. 60; 0 = anında durum; 0..3600) | `{job, timed_out}` |
 | `tg_list_chats` | — | `account`, `limit` (1..100), `query` | `{items, count}` |
-| `tg_get_messages` | `chat` | `account`, `limit` (1..100), `offset_id` | `{items, count}` |
+| `tg_list_topics` | `chat` | `account`, `limit` (1..100; vars. 50), `q` | `{chat, items:[TopicItem], count}` (forum değilse `NOT_A_FORUM`) |
+| `tg_get_messages` | `chat` | `account`, `limit` (1..100), `offset_id`, `topic` (forum konu ID'si) | `{items, count}`; `topic` verilirse yalnız o konu; `media.document.duration/width/height` |
+| `tg_search` | `q` (1..200) | `chat`, `topic`, `limit` (1..100), `offset_id`, `account` | `{query, scope:{global,chat,topic}, items:[{chat,message}], count}` (salt okunur; `NOT_A_FORUM`, `VALIDATION_ERROR`) |
+| `tg_precheck_upload` | `file_path`, `target` | `topic`, `caption`, `hash`, `scan_limit` (1..200), `account` | `{exists, matches:[{source,message_id,job_id,date,caption,reasons,document}], scanned, target, topic, file:{path,name,size,sha256}, query}` (salt okunur; job oluşturmaz) |
+| `tg_download` | `dest_dir` (`message_link` VEYA `chat`+`message_id`) | `message_link`, `chat`, `message_id`, `filename`, `account`, `idempotency_key`, `wait_seconds` | job (`kind=download`); `wait_seconds>0` ise `{job, timed_out}`; `result:{source,path,file_name,size,sha256,media_type,duration,width,height,dest_dir,verification}`; medya yoksa job `failed` + `NO_MEDIA` (`isError:false`) |
 
 `tg_upload_file` `file_path` için mutlak yol önerilir; göreli yollar MCP
 sürecinin çalışma dizinine göre mutlaklaştırılır. `dry_run=false` iken `target`
 zorunludur (yoksa `isError:true` + `VALIDATION_ERROR` döner; istek HTTP'ye
 gitmez). `wait_seconds` 0..3600 arasıdır; 0/yoksa yalnızca job oluşturulur.
+`tg_list_topics` salt okunur konu listesidir; `tg_get_messages`'a `topic`
+verilirse sohbet forum grubu olmalıdır (`NOT_A_FORUM`), dönen mesajların
+`reply_to` alanı konuya işaret eder. `tg_search` salt okunur aramadır
+(`q` zorunlu; `chat` yoksa global, `chat`+`topic` forum konusu); `tg_precheck_upload`
+salt okunur mükerrer kontroldür (job oluşturmaz); `tg_download` yalnız medya
+indirir (mesaj göndermez/silmez). `tg_upload_file(precheck=true)` eşleşmede
+`isError:true` + `DUPLICATE_UPLOAD` + `details.matches` + `hint` döner.
+**Webhook'lar için MCP aracı yoktur** (REST: `webhook` CLI/curl/Python);
+SSE için `tgapi_client.py events` / `curl -N` kullanılır. Topic ayrıntıları:
+[Forum konuları (topics)](#forum-konuları-topics); yeni akışlar:
+[Arama](#arama-search), [Mükerrer ön kontrol](#mükerrer-ön-kontrol-precheck),
+[İndirme](#indirme-downloads), [Yanıt](#yanıt-reply).
 
 **`tools/call` yanıtı:** `text` içindeki JSON başarıda
 `{"ok":true,"data":<sonuç>,"request_id":"req_..."}`, hatada
@@ -767,9 +1685,17 @@ MCP'yi desteklemeyen bir istemci için alternatifler: REST (`/openapi.json`),
 CLI (`tgapi_client.py --json`) veya `llms.txt`.
 
 **Test:** `TGAPI_MCP_TEST_VERBOSE=1 .venv/bin/python examples/mcp_test.py`
-(21 kontrol: initialize/protocolVersion yankısı, bildirime yanıt olmaması, ping,
-tools/list şeması, tg_health, hata yolları, bilinmeyen metot, stdout/stderr
-ayrımı, varsayılan `2024-11-05`).
+(**47 kontrol**: initialize/protocolVersion yankısı, bildirime yanıt olmaması,
+ping, tools/list **12 araç** şeması (`tg_search`, `tg_precheck_upload`,
+`tg_download`, `precheck`/`reply_to_message_id` dahil), tg_health, salt okunur
+topic okuma (`tg_list_topics` + `tg_get_messages(topic=...)`), salt okunur
+arama (global + chat+topic, msg 256; boş `q` → `VALIDATION_ERROR`),
+salt okunur precheck (msg 256 caption eşleşmesi + yanlış caption; `file.sha256`),
+`tg_download` yalnız şema/istemci doğrulaması (gerçek indirme çağrısı YOK),
+hata yolları (`NOT_A_FORUM` ve `VALIDATION_ERROR` dahil), bilinmeyen metot,
+stdout/stderr ayrımı, varsayılan `2024-11-05`). Arama/precheck/topic çağrıları
+için `.env`'deki API anahtarı kullanılır; sunucu ayakta olmalıdır. Test
+`/tmp`'de küçük bir dosya üretir ve siler; mesaj göndermez.
 
 ---
 
@@ -791,14 +1717,20 @@ verilebilir. `/v1/health` anahtarsız çalışır.
 |---|---|
 | `health` | `GET /v1/health` (anahtarsız) |
 | `accounts [--account ID]` | Hesap listesi; `--account` ile profil (`GET /v1/accounts/{id}`) |
-| `upload --path DOSYA [--target HEDEF] [--topic N] [--caption M] [--as auto\|video\|document] [--account H] [--concurrency N] [--part-size-kb 128\|256\|512] [--thumbnail auto\|none\|YOL] [--no-streaming] [--parse-mode html\|md] [--dry-run] [--idempotency-key K] [--wait [--wait-timeout SN]]` | Upload job'ı; `--dry-run` mesaj göndermez; `--wait` terminal olana kadar `/wait` döngüsü; `--wait` yoksa job'ı hemen yazdırır |
-| `send --target HEDEF --text METİN [--topic N] [--account H] [--parse-mode html\|md] [--silent] [--idempotency-key K] [--wait [--wait-timeout SN]]` | Metin mesajı job'ı |
+| `upload --path DOSYA [--target HEDEF] [--topic N] [--caption M] [--as auto\|video\|document] [--account H] [--concurrency N] [--part-size-kb 128\|256\|512] [--thumbnail auto\|none\|YOL] [--no-streaming] [--parse-mode html\|md] [--dry-run] [--precheck] [--reply-to MSG_ID] [--idempotency-key K] [--wait [--wait-timeout SN]]` | Upload job'ı; `--dry-run` mesaj göndermez; `--precheck` eşleşmede 409 `DUPLICATE_UPLOAD` (job yok; `--wait` gerekmez); `--reply-to` mesaja yanıt; `--wait` terminal olana kadar `/wait` döngüsü |
+| `send --target HEDEF --text METİN [--topic N] [--account H] [--parse-mode html\|md] [--silent] [--reply-to MSG_ID] [--idempotency-key K] [--wait [--wait-timeout SN]]` | Metin mesajı job'ı; `--reply-to` mesaja yanıt |
 | `job JOB_ID` | Job durumu (`GET /v1/jobs/{id}`) |
 | `wait JOB_ID [--timeout 60]` | `GET /v1/jobs/{id}/wait?timeout_seconds=N` (tek çağrı, 0..600); `data:{job,timed_out}` yazdırır |
-| `jobs [--account H] [--status D] [--kind upload\|send_message] [--limit N] [--offset N]` | Job listesi |
+| `jobs [--account H] [--status D] [--kind upload\|send_message\|download] [--limit N] [--offset N]` | Job listesi (`--status` `downloading` dahil) |
 | `cancel JOB_ID` / `retry JOB_ID` | İptal / yeniden deneme |
 | `chats [--account H] [--limit N] [--query M] [--chat SOHBET]` | Diyalog listesi; `--chat` ile tek sohbet çözümleme |
-| `messages --chat SOHBET [--account H] [--limit N] [--offset-id ID]` | Mesaj listesi (salt okunur; `--chat` zorunlu) |
+| `messages --chat SOHBET [--account H] [--limit N] [--offset-id ID] [--topic ID]` | Mesaj listesi (salt okunur; `--chat` zorunlu); `--topic` verilirse yalnız o forum konusunun mesajları |
+| `topics --chat SOHBET [--account H] [--limit N] [--q METİN] [--topic-id ID]` | Forum konuları (salt okunur; `--chat` zorunlu). `--topic-id` yoksa liste (varsayılan insan çıktısı: tablo; `--json` ile tek satır zarf); `--topic-id` ile tek konu detayı |
+| `search --q METİN [--chat SOHBET] [--topic ID] [--limit N] [--offset-id ID] [--account H]` | Mesaj arama (salt okunur; `GET /v1/search`). İnsan çıktısı: kapsam + her sonuç için sohbet/mesaj özeti (medya/süre/çözünürlük); `--json` zarf. `--q ""` → çıkış 2; `--topic` `--chat`'siz → çıkış 2; API `NOT_A_FORUM`/`422` → çıkış 1 |
+| `precheck --path DOSYA --target HEDEF [--topic N] [--caption METİN] [--hash SHA256] [--scan-limit N] [--account H]` | Mükerrer ön kontrol (salt okunur; `POST /v1/uploads/precheck`, job oluşturmaz). İnsan çıktısı: `exists`, eşleşmeler (msg/job, nedenler, caption, belge), tarama sayıları; `--json` zarf. `--target` yok → çıkış 2 |
+| `download (--message-link URL \| --chat SOHBET --message-id N) --dest-dir DIZIN [--filename AD] [--account H] [--idempotency-key K] [--wait [--wait-timeout SN]]` | İndirme job'ı (`POST /v1/downloads`; `kind=download`). Kaynak yok/çift → çıkış 2. `--wait` insan çıktısı: kaynak, dosya yolu, boyut, sha256, medya bilgisi, `size_ok`; `--json` zarf. `--wait-timeout` vars. 1800 sn |
+| `webhook list\|create\|get\|patch\|test\|deliveries ...` | Webhook REST uçları (MCP aracı yok; DELETE yok). `create --hook-url URL [--events OLAY]... [--secret SIR] [--account H] [--disabled]`; `patch ID [--hook-url URL] [--events OLAY]... [--secret SIR] [--account H] [--enabled\|--disabled]`; `test ID` gerçek POST atar; `deliveries ID [--limit N]`. `--url` API taban adresidir; webhook hedefi `--hook-url`'dur |
+| `events JOB_ID [--timeout-seconds 1-300]` | SSE akışı (`GET /v1/jobs/{id}/events`): `event:`/`data:` satırlarını ham yazar (`curl -N` gibi); `event: end` `status=done` ise çıkış 0, aksi 1; job yok/401 → API hatası (çıkış 1) |
 
 **Genel bayraklar:** `--json` (komuttan önce veya sonra), `--url URL`,
 `--version`, `-h/--help`.
@@ -807,16 +1739,27 @@ verilebilir. `/v1/health` anahtarsız çalışır.
 
 - Varsayılan: başarılı yanıtın `data` alanı okunaklı JSON olarak stdout'a;
   hatalar insan dostu çok satırlı metin olarak stderr'e (`API hatası: KOD (HTTP N)`,
-  mesaj, `retryable`, `request_id`, `details`).
+  mesaj, `retryable`, `request_id`, `details`). **İstisna:** `topics` komutu
+  `--json` yokken tablo (ID, BAŞLIK, TOP_MSG, OKUNMAMIŞ, DURUM) veya
+  `--topic-id` ile okunaklı detay yazar.
 - `--json`: başarılı ve hatalı yanıtların **tümü** tek satır JSON zarf olarak
-  stdout'a (hata: `{"ok":false,"error":{...},"request_id":...}`). Betikler/ajanlar
-  için önerilir.
+  stdout'a (hata: `{"ok":false,"error":{...},"request_id":...}`; `topics
+  --json` dahil). Betikler/ajanlar için önerilir; JSON modunda stdout temizdir.
 - Çıkış kodları: **0** başarılı; **1** API/ağ hatası, ya da `wait`/`--wait`
   sonunda iş `failed`/`canceled` veya bekleme zaman aşımı; **2** kullanım /
   yapılandırma hatası (geçersiz argüman, eksik `--target`, eksik API anahtarı).
-- `job`/`jobs`/`chats`/`messages`: sorgu başarılıysa iş durumu ne olursa olsun 0.
+- `job`/`jobs`/`chats`/`messages`/`search`/`precheck`: sorgu başarılıysa iş
+  durumu ne olursa olsun 0 (`precheck` `exists=false` de başarıdır → 0).
 - `upload --wait` / `send --wait`: son job'ı yazdırır (böylece `.result.message_id`
   doğrudan okunur); `done` → 0, `failed`/`canceled`/zaman aşımı → 1.
+- `download --wait`: `--json` yokken insan dostu özet (path/size/sha256/medya/
+  doğrulama) yazar; `done` → 0, `failed`/`canceled`/zaman aşımı → 1
+  (`NO_MEDIA`/`LINK_INVALID` gibi iş hatalarında `failed` → 1). `--wait` yoksa
+  job'ı JSON yazar → 0.
+- `webhook`: başarılı REST yanıtı → 0; API hatası (409/404/422/405…) → 1;
+  `test` teslim başarısız olsa da HTTP 200 → 0 (`delivered:false` veride).
+- `events`: yalnız `event: end` + `status=done` → 0; `failed`/`canceled`/
+  `timeout`/bağlantı kopması → 1.
 - `wait`: `{job, timed_out}` yazdırır; `done` → 0, aksi (failed/canceled/timed_out) → 1.
 
 ```bash
@@ -836,7 +1779,35 @@ verilebilir. `/v1/health` anahtarsız çalışır.
 
 # Hata durumunda: stderr'de güzel zarf, çıkış 1
 .venv/bin/python tgapi_client.py upload --path /etc/passwd --dry-run
+
+# Forum konuları (salt okunur): tablo, tek konu, arama, JSON zarf, konu mesajları
+.venv/bin/python tgapi_client.py topics --chat -1001234567001 --limit 3
+.venv/bin/python tgapi_client.py topics --chat -1001234567001 --topic-id 180
+.venv/bin/python tgapi_client.py topics --chat -1001234567001 --q "Sezon 07" --json
+.venv/bin/python tgapi_client.py messages --chat -1001234567001 --topic 154 --limit 3
+
+# Topic hataları: me → NOT_A_FORUM; olmayan konu → TOPIC_NOT_FOUND (çıkış 1)
+.venv/bin/python tgapi_client.py topics --chat me --json
+.venv/bin/python tgapi_client.py topics --chat -1001234567001 --topic-id 999999
+
+# Yeni komutlar: arama, precheck, indirme, webhook, SSE (ayrıntı: ilgili bölümler)
+.venv/bin/python tgapi_client.py search --q "Regular Show" --limit 3
+.venv/bin/python tgapi_client.py search --q Eileen --chat -1001234567001 --topic 180 --json
+.venv/bin/python tgapi_client.py precheck --path /tmp/kucuk.bin --target me --caption "olmayan"
+.venv/bin/python tgapi_client.py send --target me --text "yanıt" --reply-to 450 --wait
+.venv/bin/python tgapi_client.py download --chat me --message-id 444 --dest-dir /tmp/tgapi_indirilenler --wait
+.venv/bin/python tgapi_client.py webhook list
+.venv/bin/python tgapi_client.py webhook patch wh_... --disabled
+.venv/bin/python tgapi_client.py events job_1a2b3c4d5e6f --timeout-seconds 60
 ```
+
+**Kütüphane metotları (yeni):** `client.search(q, chat=..., topic=..., limit=..., offset_id=..., account=...)`,
+`client.precheck_upload(body)`, `client.create_download(body)`,
+`client.webhooks()`, `client.create_webhook(body)`, `client.webhook(id)`,
+`client.update_webhook(id, body)`, `client.test_webhook(id)`,
+`client.webhook_deliveries(id, limit=...)` ve SSE için
+`client.job_events(job_id, timeout_seconds=...)` (satır satır üreteç; `list()` ile
+tüketilebilir). Ham akış örneği: `for line in client.job_events(job_id): print(line)`.
 
 **Kütüphane olarak:**
 
@@ -850,55 +1821,142 @@ print(client.health()["status"])            # "ok"
 job = client.create_upload({"file_path": "/tmp/test.bin", "dry_run": True})
 final_job, timed_out, _ = wait_for_job(client, job["id"], total_timeout=180)
 print(final_job["status"], final_job.get("result"))
+
+# Forum konuları (salt okunur): listele → seç → konu mesajlarını oku
+topics = client.topics("-1001234567001", limit=5)       # {chat, items, count}
+print(topics["chat"]["is_forum"], len(topics["items"]))
+topic = client.topic("-1001234567001", 180)             # {chat, topic}
+sezon06 = client.messages(chat="-1001234567001", topic=154, limit=3)
+print(topic["topic"]["title"], sezon06["count"])
+
+# Arama + precheck (salt okunur)
+found = client.search("Eileen", chat="-1001234567001", topic=180, limit=5)
+msg_id = found["items"][0]["message"]["id"]              # 256
+pre = client.precheck_upload({"target": "-1001234567001", "topic": 180,
+                              "caption": found["items"][0]["message"]["text"],
+                              "file_path": "/tmp/kucuk.bin"})
+print(pre["exists"], pre["matches"][0]["reasons"])
+
+# İndirme job'ı (salt okuma; /tmp'ye yazar) — gerçek indirme çağrısı yapar
+# dl = client.create_download({"chat": "me", "message_id": 444,
+#                              "dest_dir": "/tmp/tgapi_indirilenler"})
+# final, timed_out, _ = wait_for_job(client, dl["id"], total_timeout=300)
+# print(final["status"], (final.get("result") or {}).get("path"))
+
+# Webhook'lar (REST; MCP aracı yok)
+print(client.webhooks()["count"])
+# hook = client.create_webhook({"url": "http://127.0.0.1:8765/hook",
+#                               "events": ["job.done"], "secret": "en-az-8-karakter"})
+# client.update_webhook(hook["id"], {"enabled": False})   # silme yok; devre dışı
 ```
 
 `client.last_request_id` son çağrının `request_id`'sini tutar. Tam örnek:
 [`examples/python_client_demo.py`](examples/python_client_demo.py) (varsayılan
-salt okunur; `--dry-run-mb 32` hız testi; `--send-small` gerçek `me` gönderimi).
+salt okunur: search, medya bilgisi, precheck, webhook listesi dahil;
+`--dry-run-mb 32` hız testi; `--download-small` me'deki mevcut küçük dosyayı
+indirir; `--send-small` gerçek `me` gönderimi). Webhook alıcısı örneği:
+[`examples/webhook_receiver.py`](examples/webhook_receiver.py)
+(`--self-test` 14 kontrol; `--register` ile uçtan uca).
 
 ---
 
 ## Sınırlar (v0.1)
 
 - **Silme yoktur.** Hiçbir silme ucu/metodu yoktur; `delete_messages`
-  çağrılmaz. Gönderilen test mesajları Kaydedilenler'de kalır.
+  çağrılmaz; webhook silme ucu da yoktur (`enabled:false` ile devre dışı).
+  Gönderilen test mesajları Kaydedilenler'de kalır; indirilen/üretilen geçici
+  `/tmp` dosyaları yalnız yerel diskten silinir (Telegram'dan silme yok).
+- **Web arayüzü (panel) yoktur / kapsam dışıdır.** Kullanım REST/OpenAPI, CLI
+  (`tgapi_client.py`) ve MCP (`mcp_server.py`) üzerindendir; tarayıcıdan dosya
+  yükleme yoktur, dosyalar sunucudaki yerel yoldan verilir.
 - **Yalnızca yerel dosya yolu:** `POST /v1/uploads` `file_path` (ve `thumbnail`)
-  sunucunun gördüğü yerel dosya sisteminden okur; multipart/uzak URL ile yükleme
-  yoktur. Dosya izinli kökler altında olmalıdır (`TGAPI_ALLOWED_ROOTS`).
+  ve `POST /v1/uploads/precheck` `file_path`, `POST /v1/downloads` `dest_dir`
+  sunucunun gördüğü yerel dosya sistemini kullanır; multipart/uzak URL ile
+  yükleme yoktur. Yollar izinli kökler altında olmalıdır (`TGAPI_ALLOWED_ROOTS`).
 - **Tek süreç / tek worker:** aynı anda tek API süreci ve tek Telegram oturumu;
   aynı session'ı başka süreçle açmayın. Ölçek için yatay çoğaltma yoktur.
 - **Hesap başına tek eşzamanlı iş:** `TGAPI_MAX_CONCURRENT_JOBS_PER_ACCOUNT=1`;
-  ikinci iş `queued` bekler. Çoklu hesap paralel yürütme yoktur.
+  ikinci iş `queued` bekler. Çoklu hesap paralel yürütme yoktur. Upload, mesaj
+  ve indirme aynı hesap kuyruğunu paylaşır.
 - **Boyut:** non-premium **2 GiB** (2.097.152.000 bayt, 4000 parça), premium
   **4 GiB** (4.194.304.000 bayt, 8000 parça); 512 KiB parçayla. Daha büyük
   dosyalar bölünmelidir. `max_file_bytes` hesap profilinden okunur.
-- **Yükleme yönü:** yalnızca yükleme + metin mesajı + sohbet/mesaj okuma;
-  indirme, medya düzenleme, albüm/çoklu dosya, iletme/forward yoktur.
+- **Yetenek kapsamı:** yükleme, metin mesajı, **yanıt (reply)**, sohbet/mesaj
+  okuma, **arama**, **mükerrer ön kontrol**, **indirme**, **webhook/SSE**,
+  forum konuları (topics) ve medya meta verisi vardır. Medya düzenleme,
+  albüm/çoklu dosya, iletme/forward, mesaj silme/düzenleme, tarayıcıdan yükleme
+  yoktur.
+- **Forum konuları (topics):** salt okunur konu listeleme/tek konu ve konuya
+  göre mesaj filtresi (`GET .../topics`, `.../topics/{id}`, `messages?topic=`)
+  vardır; konu listesi Telegram üyeliğine/iznine bağlıdır. Konuya gönderim
+  mevcut `POST /v1/uploads` / `POST /v1/messages` gövdesindeki `topic` ile
+  yapılır (testlerde gruplara gönderim yasak; `me` hedefi). `a` hesabıyla
+  topic testi yapılmamıştır; testler yalnızca `test` hesabıyla salt okunurdur.
+  Konu silme/kilitleme/düzenleme ucu yoktur.
+- **Arama sınırları:** `q` 1..200 karakter; `limit` 1..100; global arama
+  Telegram global aramasına, sohbet araması ilgili sohbete bağlıdır; forum
+  konusu araması bu kurulumda konunun **son 200 mesajı** üzerinde yerel
+  filtreyle yapılır (daha eski mesajlar görünmeyebilir); `offset_id` yalnız
+  `chat` aramasında anlamlıdır.
+- **Precheck sınırları:** yalnız son `scan_limit` (1..200) mesaj taranır; hash
+  eşleşmesi yalnız API'den geçmiş upload'ları kapsar (eski mesajlar
+  caption/size/name ile yakalanır); caption birebir (normalize) eşleşir,
+  bulanık eşleşme yoktur; salt okunurdur.
+- **İndirme sınırları:** yalnız medya/belge içeren mesajlar indirilebilir
+  (metin/servis → `NO_MEDIA`); `dest_dir` izinli kök altında mutlak dizin;
+  hedef dosya asla ezilmez (otomatik ` (1)`, ` (2)` soneki); geçici `.part`
+  hata/iptalde temizlenir; `message_link` yalnız `t.me/c/...` ve
+  `t.me/<kullanıcıadı>/...` biçimlerinde (http/https veya şemasız); Telegram'dan
+  silme yapılmaz.
+- **Webhook sınırları:** teslimat **at-least-once** (alıcı `X-TGAI-Delivery`
+  ile idempotent olmalı); en fazla **3 deneme** (1 sn ve 5 sn arayla), her
+  deneme 5 sn timeout; `2xx` dışı/timeout başarısız; `secret` **yalnız create**
+  yanıtında düz metin, sonra gizli; **silme ucu yok** (`enabled:false`);
+  `test` yalnız tek deneme atar; webhook teslimatı worker'ı bloklamaz;
+  URL kullanıcı tarafından verilir (dış ağa çıkabilir); `a` hesabıyla test
+  edilmedi; test alıcısı `127.0.0.1` yereldir.
+- **SSE sınırları:** `X-API-Key`/Bearer zorunlu; tarayıcı `EventSource` özel
+  başlık gönderemez → `curl -N -H`, `fetch` veya `tgapi_client.py events`
+  kullanın (anahtarı query'ye koymayın); `timeout_seconds` 1..300 (vars. 120);
+  job yoksa stream başlamadan 404 JSON zarfı; terminalde `event: end`, süre
+  dolarsa `event: timeout`; ~10 sn'de bir `: ping`; istemci bağlantıyı kesince
+  görev sonlanır.
 - **Kimlik doğrulama:** tek paylaşılan API anahtarı; kullanıcı/rol ayrımı,
   rate limit, audit log yoktur. Yalnızca localhost içindir.
-- **Bildirim yok:** webhook/SSE yoktur; job durumu `poll`/`wait` ile izlenir.
 - **Tek bağlantı:** yükleme tek TCP bağlantısında paralel parçalarla yapılır
   (ölçüm: 8–16 parça en iyi; çoklu bağlantı bu ortamda kazanç sağlamadı).
 - **Dry-run:** yükleme yapılır, mesaj gönderilmez; video attribute/kapak
-  üretimi dry_run'da uygulanmaz.
-- **Test kuralı:** `test` hesabı + `me` hedefi; `a` hesabı testlerde kullanılmaz.
+  üretimi dry_run'da uygulanmaz. Dry-run job `done` olunca da webhook
+  `job.done` olayı üretir; `precheck:true` dry_run'da yok sayılır.
+- **Test kuralı:** `test` hesabı + `me` hedefi; `a` hesabı testlerde
+  kullanılmaz; **gruplara test mesajı GÖNDERİLMEZ** (arama, topics, precheck
+  ve indirme grup okumaları salt okunurdur); Telegram'da silme yapılmaz.
 
 ---
 
 ## Yol haritası (v0.2)
 
+**Bu batch'te tamamlananlar (v0.1.0 içinde geriye dönük uyumlu):** arama
+(`GET /v1/search`), mükerrer ön kontrol (`/v1/uploads/precheck` +
+`precheck:true`), indirme (`POST /v1/downloads`, `kind=download`,
+`downloading`), olaylar (webhook'lar + `GET /v1/jobs/{id}/events` SSE), yanıt
+(`reply_to_message_id`) ve medya meta verisi (`duration`/`width`/`height`,
+`file_sha256`). Uçlar **14 → 22 yol**, MCP araçları **9 → 12**.
+
+Kalan plan (öncelik sırasına göre adaylar):
+
 - **Multipart / uzak yükleme:** `file_path` yanında `multipart/form-data` veya
   izinli URL'den indirip yükleme (SSRF korumalı, boyut sınırlı).
 - **Onaylı silme:** açık onay bayrağı + ayrı yetki/anahtar ile sınırlı silme
   ucu (v0.1'de bilinçli olarak yok; kazara veri kaybını önlemek için).
-- **İndirme:** medya/mesaj indirme ve yerel diske kaydetme (izinli köklere).
 - **Çoklu hesap paralel:** hesap başına kuyruk + hesaplar arası paralel iş;
   hesap seçimi/otomatik dengeleme.
-- **Webhook / SSE:** job durum olayları için `POST` webhook (imzalı) ve
-  `GET /v1/jobs/{id}/events` (SSE) akışı; böylece poll gerekmez.
+- **Web arayüzü (panel):** tarayıcıdan yükleme + iş/topic görünümü; şu an
+  **yok / kapsam dışı** (ürün adı TG AI Panel kalıyor; kullanım REST/CLI/MCP).
 - **Ek yetenekler:** albüm/çoklu dosya, medya düzenleme, forward, iletim
   zamanlaması, rate limit/kota, çoklu anahtar/rol, TLS'li uzak erişim profili,
-  daha fazla parça boyutu, resumable upload.
+  daha fazla parça boyutu, resumable upload; webhook teslimatları için
+  imza/secret rotasyonu (mevcut PATCH `--secret`) ve toplu yeniden deneme.
 
 ---
 
@@ -924,6 +1982,18 @@ salt okunur; `--dry-run-mb 32` hız testi; `--send-small` gerçek `me` gönderim
 | **MCP yanıt vermiyor / istemci bağlanamıyor** | `examples/mcp_test.py` çalıştırın. stdout'a log karışmamalı (loglar stderr); komut/argüman yolları mutlak olmalı; `.venv/bin/python` mevcut olmalı; sunucu ayakta olmalı. MCP sürecini anahtar değişikliğinden sonra yeniden başlatın. |
 | **MCP'de `isError:false` ama iş başarısız** | Beklenen davranış: `isError` yalnızca API/doğrulama/taşıma hatası içindir. `job.status` (`failed`/`canceled`), `job.error.code`, `job.error.retryable` alanlarına bakın. |
 | **`timed_out: true`** | Hata değil; bekleme süresi doldu. `tg_get_job`/`GET /v1/jobs/{id}` ile durumu okuyup tekrar bekleyin. |
+| **`DUPLICATE_UPLOAD` (409)** | `precheck:true` eşleşme buldu; job oluşmadı. `details.matches` nedenlerini (caption/size/name/hash) inceleyin; gerçekten yeni kopya isteniyorsa `precheck` olmadan veya yeni `idempotency_key` ile gönderin. Önce `precheck` CLI/MCP ile salt okunur bakabilirsiniz. |
+| **`NO_MEDIA` (job failed)** | Seçilen mesajda medya/belge yok (metin/servis). `GET /v1/messages` çıktısında `media.document` dolu bir mesaj seçin. MCP'de `isError:false` + `job.status:"failed"` + `job.error.code:"NO_MEDIA"` beklenir. |
+| **`LINK_INVALID` / `DEST_INVALID`** | `message_link` desteklenen `t.me/c/...` veya `t.me/<kullanıcıadı>/...` biçiminde değil; ya da `dest_dir` dosya/izin dışı veya `filename` güvenli tek ad değil. `https://`/`http://`/şemasız `t.me/...` kullanın; `dest_dir` mutlak ve `/tmp`/ev altında olsun. |
+| **`DOWNLOAD_FAILED` (502)** | İndirme sırasında ağ/medya hatası; `.part` temizlendi. `retryable=true` → `retry` veya yeni `POST /v1/downloads`; büyük dosyada bağlantıyı kontrol edin. |
+| **`PATH_NOT_ALLOWED` (indirme)** | `dest_dir` izinli kök dışında (ör. `/etc/...`). `/tmp/...` veya ev dizini altında bir dizin verin; izinli kökler `TGAPI_ALLOWED_ROOTS`. |
+| **Webhook `delivered:false`** | `test` ucu tek deneme atar; alıcı çalışmıyor, yol/port yanlış veya 2xx dışı yanıt veriyor olabilir. Alıcıyı `examples/webhook_receiver.py --self-test` ile doğrulayın; `GET /v1/webhooks/{id}/deliveries` → `last_status_code`/`last_error` bakın. `job` olayları en fazla 3 kez denenir (1 sn, 5 sn). |
+| **Webhook imzası doğrulanmıyor** | Ham gövdeyi (JSON'u yeniden serialize etmeden) `HMAC-SHA256(secret, raw_body)` ile hesaplayın; başlık `X-TGAI-Signature: sha256=<hex>`. Secret yalnız create yanıtında düz metin döner; kaybettiyseniz `PATCH {"secret":"yeni-en-az-8-karakter"}` ile yenileyin. |
+| **Webhook silinmiyor / DELETE 405** | Tasarım gereği silme ucu yoktur; `PATCH {"enabled":false}` ile devre dışı bırakın (kayıt listede kalır). |
+| **SSE 401 / `EventSource` bağlanmıyor** | SSE auth zorunludur; `EventSource` özel başlık gönderemez. `curl -N -H "X-API-Key: ..." -H 'Accept: text/event-stream' ...` veya `tgapi_client.py events JOB_ID` / `fetch` kullanın. Anahtarı URL query'sine koymayın. |
+| **SSE hemen kapanıyor / `event: timeout`** | Job zaten terminal olabilir (hemen `job` + `end` gelir) veya `timeout_seconds` doldu (`event: timeout`). Job yoksa stream başlamadan 404 JSON zarfı döner; `job_id`'yi `jobs`/`upload --json` ile doğrulayın. |
+| **Precheck `exists:true` ama mesaj bana ait değil** | `matches` içindeki `source`/`message_id`/`reasons` alanlarına bakın; `hash` eşleşmesi `uploads` kaynaklıdır (`job_id` dolu), `caption/size/name` eşleşmeleri `telegram` kaynaklıdır. `scan_limit` yalnız son N mesajı tarar; eski eşleşmeler görünmeyebilir. |
+| **Arama sonucu boş / eksik** | Global arama Telegram'ın kendi aramasına bağlıdır; forum konusu araması bu kurulumda son 200 konu mesajında yerel filtredir (daha eskiler görünmeyebilir). `chat`+`topic` doğru mu, `is_forum` true mu kontrol edin. |
 | **Test mesajları Kaydedilenler'de birikti** | v0.1'de silme yoktur; küçük ve az sayıda test mesajı bırakın. Silme v0.2 yol haritasındadır (onaylı). |
 | **`/openapi.json` 401 döndürüyor** | `/openapi.json`, `/docs`, `/redoc`, `/v1/health` anahtarsız olmalıdır. Dönerse yanlış URL/port veya farklı bir sunucu (proxy) olabilir; `data/server.log` ve çalışan süreçleri kontrol edin. |
 
@@ -939,13 +2009,14 @@ telegram-api/
 ├── docs/
 │   ├── AI_KULLANIM.md         # AI ajanı rehberi (akış, hata/retry, örnekler, prompt'lar)
 │   └── openapi.json           # OpenAPI 3.1.0 şeması (GET /openapi.json'dan alınmış)
-├── tgapi_client.py            # Stdlib Python istemcisi + CLI (health, accounts, upload, send, job, wait, jobs, cancel, retry, chats, messages)
-├── mcp_server.py              # MCP stdio JSON-RPC 2.0 sunucusu (8 araç; stdlib)
+├── tgapi_client.py            # Stdlib Python istemcisi + CLI (health, accounts, upload [--precheck/--reply-to], send [--reply-to], job, wait, jobs, cancel, retry, chats, messages, topics, search, precheck, download, webhook, events)
+├── mcp_server.py              # MCP stdio JSON-RPC 2.0 sunucusu (12 araç; stdlib; webhook MCP aracı yok)
 ├── examples/
-│   ├── README.md              # Örneklerin özeti ve güvenli çalıştırma notları
-│   ├── curl_examples.sh       # curl örnekleri (güvenli varsayılan; --send ile `me` gönderimi)
-│   ├── python_client_demo.py  # tgapi_client kullanım demosu (--dry-run-mb, --send-small)
-│   └── mcp_test.py            # MCP stdio duman testi (initialize → tools/list → tg_health)
+│   ├── README.md              # Örneklerin özeti ve güvenli çalıştırma notları (yeni bölümler + opt-in bayraklar)
+│   ├── curl_examples.sh       # curl örnekleri (güvenli varsayılan: konuşma/arama/medya/precheck/webhook kaydı; --download, --sse, --webhook, --send opt-in)
+│   ├── python_client_demo.py  # tgapi_client kullanım demosu (salt okunur: topics, search, medya, precheck, webhook listesi; --download-small, --dry-run-mb, --send-small)
+│   ├── webhook_receiver.py    # Yerel webhook alıcısı: HMAC-SHA256 doğrulama, 401/500/retry, Stremio tetikleme örneği, --register, --self-test (14 kontrol)
+│   └── mcp_test.py            # MCP stdio duman testi (47 kontrol; initialize → tools/list 12 araç → tg_health → topic/arama/precheck okuma → hata/şema)
 ├── .env.example               # Tüm ortam değişkenleri (örnek değerler; gerçek anahtar yok)
 ├── config/
 │   ├── accounts.example.json  # Örnek hesap yapılandırması (gerçek session yolu yok)
@@ -953,9 +2024,9 @@ telegram-api/
 ├── .env                       # Gerçek yapılandırma (gizli; repoya eklemeyin)
 ├── requirements.txt           # fastapi, uvicorn, telethon, cryptg, httpx, pytest
 ├── run.sh                     # Sunucuyu başlatır (tek worker, 127.0.0.1:8099)
-├── tgapi/                     # Backend: main, worker, upload_engine, telegram_manager, db, config, auth, errors, models, paths
+├── tgapi/                     # Backend: main, worker, upload_engine, telegram_manager, db, config, auth, errors, models, paths (topic uçları dahil)
 ├── scripts/smoke_test.py      # Backend smoke testi
-├── tests/                     # QA test paketi + QA raporu (tests/QA-RAPORU.md)
+├── tests/                     # QA test paketi + QA raporları (tests/QA-RAPORU.md, QA-FEATURES-RAPORU.md)
 ├── data/                      # Runtime: tgapi.sqlite3, server.log, server.pid, tmp/ (kalıcı değil)
 └── .venv/                     # Python 3.10 sanal ortamı (kurulu)
 ```
@@ -971,11 +2042,19 @@ bu dizindeki [CONTRACT.md](CONTRACT.md)'dir.
 - Sözleşme: [CONTRACT.md](CONTRACT.md) — çelişkide bu dosya ve sözleşme esastır.
 - Testler: `tests/` (api-qa); `.venv/bin/python -m pytest tests -q`. Testler
   canlı sunucu (`127.0.0.1:8099`) bekler; `test` hesabı + `me` hedefi; silme yok.
-- Doküman/istemci doğrulaması: `bash examples/curl_examples.sh`,
+- Doküman/istemci doğrulaması: `bash examples/curl_examples.sh` (güvenli
+  varsayılan; `--download`, `--sse`, `--webhook`, `--send` opt-in),
   `.venv/bin/python examples/python_client_demo.py`,
-  `.venv/bin/python examples/mcp_test.py`, `curl -s .../openapi.json | jq .`,
-  `tgapi_client.py --help` / `health` / `accounts` / dry-run upload.
+  `.venv/bin/python examples/mcp_test.py` (47 kontrol),
+  `.venv/bin/python examples/webhook_receiver.py --self-test` (14 kontrol),
+  `curl -s .../openapi.json | jq .`, `tgapi_client.py --help` / `health` /
+  `accounts` / dry-run upload, `tgapi_client.py search ...`,
+  `tgapi_client.py precheck ...`, `tgapi_client.py topics ...` (salt okunur).
 - `docs/openapi.json` sunucudan alınmıştır; API değişince yenileyin:
   `curl -s http://127.0.0.1:8099/openapi.json -o docs/openapi.json`.
+  Bu sürümde **22 yol / 25 HTTP işlemi** vardır (14→22 yol; yeni 8 yol, 10
+  yeni işlem; mevcut 14 yol/15 işlem korunur). Sözleşme notundaki "24 işlem"
+  sayısı, mevcut `GET /v1/messages` işlemi sayılmadan hesaplanmış olabilir;
+  belirleyici olan canlı `GET /openapi.json`'dur (bkz. `docs/openapi.json`).
 - **Silme yasağı:** testlerde ve örneklerde hiçbir silme çağrısı yapılmaz;
   yalnızca `test` hesabı ve gerçek gönderimde `me` hedefi kullanılır.

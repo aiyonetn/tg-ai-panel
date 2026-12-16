@@ -6,14 +6,25 @@ istemcisi gibi konuşur:
 
     1. initialize            → protocolVersion istemcininki yankılanıyor mu?
     2. notifications/initialized + ping → bildirime yanıt gelmiyor mu?
-    3. tools/list            → 8 araç ve geçerli JSON Schema var mı?
+    3. tools/list            → 12 araç ve geçerli JSON Schema var mı?
     4. tools/call tg_health  → isError=false, içerik JSON'unda status == "ok" mu?
-    5. tools/call bilinmeyen araç → isError=true + açıklayıcı hata zarfı
-    6. ikinci süreç: protocolVersion'sız initialize → "2024-11-05" dönüyor mu?
+    5. tools/call tg_list_topics + tg_get_messages(topic=...) → salt okunur
+       topic okuma: isError=false, items listesi (forum grubu -1001234567001)
+    5b. tools/call tg_search (global + chat+topic) → salt okunur arama; q boş
+        → isError=true + VALIDATION_ERROR
+    5c. tools/call tg_precheck_upload (caption eşleşmesi + yanlış caption) →
+        salt okunur mükerrer ön kontrol; dosya /tmp'de üretilir ve silinir
+    5d. tg_download yalnızca ŞEMA + istemci doğrulaması (gerçek indirme çağrısı
+        YAPILMAZ; kaynak yok / iki kaynak → VALIDATION_ERROR, HTTP'ye gitmez)
+    6. tools/call bilinmeyen araç / eksik argüman / tg_list_topics(chat=me)
+       → isError=true + açıklayıcı hata zarfı (NOT_A_FORUM)
+    7. ikinci süreç: protocolVersion'sız initialize → "2024-11-05" dönüyor mu?
 
-Yalnızca standart kütüphane kullanır; API anahtarı gerekmez (tg_health
-anahtarsızdır) ama sunucunun ayakta olması gerekir. API anahtarı gerektiren
-araçları çağırmaz; gerçek mesaj göndermez/silmez.
+Yalnızca standart kütüphane kullanır. Sunucu ayakta olmalıdır; topic/arama/
+precheck çağrıları için API anahtarı gerekir (mcp_server.py ortamdan veya
+`telegram-api/.env` dosyasından okur). Yalnızca salt okunur çağrılar yapar:
+gerçek mesaj göndermez, indirme/upload/send çağrısı yapmaz, silmez; testlerde
+yalnızca `test` hesabı kullanılır ve gruplara mesaj gönderilmez.
 
 Çalıştırma:
     .venv/bin/python examples/mcp_test.py
@@ -46,6 +57,10 @@ EXPECTED_TOOLS = [
     "tg_wait_job",
     "tg_list_chats",
     "tg_get_messages",
+    "tg_list_topics",
+    "tg_search",
+    "tg_precheck_upload",
+    "tg_download",
 ]
 
 
@@ -260,7 +275,7 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
         listed = server.request(3, "tools/list")
         tools = (listed.get("result") or {}).get("tools")
         checker.check(
-            "tools/list 8 araç döndürdü",
+            "tools/list 12 araç döndürdü",
             isinstance(tools, list) and len(tools) == len(EXPECTED_TOOLS),
             f"araç sayısı: {len(tools) if isinstance(tools, list) else tools!r}",
         )
@@ -295,16 +310,65 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
                 for key in (
                     "file_path", "target", "topic", "caption", "as", "concurrency",
                     "part_size_kb", "dry_run", "idempotency_key", "wait_seconds",
+                    "precheck", "reply_to_message_id",
                 )
             ),
             f"required={upload_schema.get('required')}, properties={sorted(upload_props)}",
         )
         send_tool = next((t for t in tools or [] if t.get("name") == "tg_send_message"), {})
         send_schema = send_tool.get("inputSchema") or {}
+        send_props = send_schema.get("properties") or {}
         checker.check(
-            "tg_send_message: target ve text zorunlu",
-            {"target", "text"}.issubset(set(send_schema.get("required") or [])),
-            f"required={send_schema.get('required')}",
+            "tg_send_message: target ve text zorunlu; reply_to_message_id şemada (integer)",
+            {"target", "text"}.issubset(set(send_schema.get("required") or []))
+            and isinstance(send_props.get("reply_to_message_id"), dict)
+            and send_props["reply_to_message_id"].get("type") == "integer",
+            f"required={send_schema.get('required')}, reply_to={send_props.get('reply_to_message_id')!r}",
+        )
+        search_tool = next((t for t in tools or [] if t.get("name") == "tg_search"), {})
+        search_schema = search_tool.get("inputSchema") or {}
+        search_props = search_schema.get("properties") or {}
+        checker.check(
+            "tg_search: q zorunlu; chat/topic/limit/offset_id/account şemada",
+            "q" in (search_schema.get("required") or [])
+            and all(key in search_props for key in ("q", "chat", "topic", "limit", "offset_id", "account")),
+            f"required={search_schema.get('required')}, properties={sorted(search_props)}",
+        )
+        precheck_tool = next((t for t in tools or [] if t.get("name") == "tg_precheck_upload"), {})
+        precheck_schema = precheck_tool.get("inputSchema") or {}
+        precheck_props = precheck_schema.get("properties") or {}
+        checker.check(
+            "tg_precheck_upload: file_path + target zorunlu; topic/caption/hash/scan_limit/account şemada",
+            {"file_path", "target"}.issubset(set(precheck_schema.get("required") or []))
+            and all(key in precheck_props for key in ("file_path", "target", "topic", "caption", "hash", "scan_limit", "account")),
+            f"required={precheck_schema.get('required')}, properties={sorted(precheck_props)}",
+        )
+        download_tool = next((t for t in tools or [] if t.get("name") == "tg_download"), {})
+        download_schema = download_tool.get("inputSchema") or {}
+        download_props = download_schema.get("properties") or {}
+        checker.check(
+            "tg_download: dest_dir zorunlu; message_link/chat/message_id/filename/account/wait_seconds şemada",
+            "dest_dir" in (download_schema.get("required") or [])
+            and all(key in download_props for key in ("dest_dir", "message_link", "chat", "message_id", "filename", "account", "wait_seconds")),
+            f"required={download_schema.get('required')}, properties={sorted(download_props)}",
+        )
+        topics_tool = next((t for t in tools or [] if t.get("name") == "tg_list_topics"), {})
+        topics_schema = topics_tool.get("inputSchema") or {}
+        topics_props = topics_schema.get("properties") or {}
+        checker.check(
+            "tg_list_topics: chat zorunlu; account/limit/q şemada",
+            "chat" in (topics_schema.get("required") or [])
+            and "chat" in topics_props
+            and all(key in topics_props for key in ("account", "limit", "q")),
+            f"required={topics_schema.get('required')}, properties={sorted(topics_props)}",
+        )
+        messages_tool = next((t for t in tools or [] if t.get("name") == "tg_get_messages"), {})
+        messages_props = (messages_tool.get("inputSchema") or {}).get("properties") or {}
+        checker.check(
+            "tg_get_messages: topic parametresi şemada (integer)",
+            isinstance(messages_props.get("topic"), dict)
+            and messages_props["topic"].get("type") == "integer",
+            f"topic={messages_props.get('topic')!r}",
         )
 
         checker.section("4) tools/call tg_health")
@@ -334,6 +398,278 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
             f"anahtarlar: {sorted(data) if isinstance(data, dict) else data!r}",
         )
 
+        checker.section("4b) topic okuma — salt okunur (tg_list_topics + tg_get_messages topic)")
+        is_error, payload = server.call_tool(
+            41, "tg_list_topics", {"chat": "-1001234567001", "limit": 3}
+        )
+        checker.check(
+            "tg_list_topics: isError=false + ok=true",
+            is_error is False
+            and isinstance(payload, dict)
+            and payload.get("ok") is True,
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        topic_data = payload.get("data") if isinstance(payload, dict) else None
+        topic_items = topic_data.get("items") if isinstance(topic_data, dict) else None
+        topic_chat = topic_data.get("chat") if isinstance(topic_data, dict) else None
+        checker.check(
+            "tg_list_topics: data.items liste (<= limit 3) + chat.id/is_forum",
+            isinstance(topic_items, list)
+            and len(topic_items) <= 3
+            and isinstance(topic_chat, dict)
+            and str(topic_chat.get("id")) == "-1001234567001"
+            and topic_chat.get("is_forum") is True,
+            f"chat={topic_chat!r}, items={str(topic_items)[:300]}",
+        )
+        checker.check(
+            "tg_list_topics: öğelerde id/title/top_message/unread_count/closed/pinned alanları",
+            isinstance(topic_items, list)
+            and len(topic_items) > 0
+            and all(
+                isinstance(item, dict)
+                and all(
+                    key in item
+                    for key in (
+                        "id", "title", "top_message", "unread_count",
+                        "closed", "pinned", "hidden", "date", "icon_color",
+                    )
+                )
+                for item in topic_items
+            ),
+            f"items={str(topic_items)[:400]}",
+        )
+
+        is_error, payload = server.call_tool(
+            42,
+            "tg_get_messages",
+            {"chat": "-1001234567001", "topic": 154, "limit": 3},
+        )
+        checker.check(
+            "tg_get_messages(topic=154): isError=false + ok=true",
+            is_error is False
+            and isinstance(payload, dict)
+            and payload.get("ok") is True,
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        msg_data = payload.get("data") if isinstance(payload, dict) else None
+        msg_items = msg_data.get("items") if isinstance(msg_data, dict) else None
+        checker.check(
+            "tg_get_messages(topic=154): data.items liste (<= limit 3)",
+            isinstance(msg_items, list) and len(msg_items) <= 3,
+            f"data={str(msg_data)[:300]}",
+        )
+        checker.check(
+            "tg_get_messages(topic=154): mesajların reply_to'su 154'e işaret ediyor (veya boş)",
+            isinstance(msg_items, list)
+            and all(
+                isinstance(item, dict)
+                and (
+                    item.get("reply_to") in (None, {})
+                    or (
+                        isinstance(item.get("reply_to"), dict)
+                        and 154
+                        in (
+                            item["reply_to"].get("reply_to_msg_id"),
+                            item["reply_to"].get("reply_to_top_id"),
+                        )
+                    )
+                )
+                for item in msg_items
+            ),
+            f"items={str(msg_items)[:400]}",
+        )
+
+        checker.section("4c) arama — salt okunur (tg_search)")
+        is_error, payload = server.call_tool(43, "tg_search", {"q": "Regular Show", "limit": 2})
+        checker.check(
+            "tg_search(global, q='Regular Show', limit=2): isError=false + ok=true",
+            is_error is False and isinstance(payload, dict) and payload.get("ok") is True,
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        search_data = payload.get("data") if isinstance(payload, dict) else None
+        search_items = search_data.get("items") if isinstance(search_data, dict) else None
+        search_scope = search_data.get("scope") if isinstance(search_data, dict) else None
+        checker.check(
+            "tg_search(global): scope.global=true, items<=2, her öğede chat + message",
+            isinstance(search_items, list)
+            and len(search_items) <= 2
+            and isinstance(search_scope, dict)
+            and search_scope.get("global") is True
+            and all(
+                isinstance(item, dict)
+                and isinstance(item.get("chat"), dict)
+                and str((item.get("chat") or {}).get("id", "")) != ""
+                and isinstance(item.get("message"), dict)
+                and item["message"].get("id") is not None
+                for item in search_items
+            ),
+            f"scope={search_scope!r}, items={str(search_items)[:400]}",
+        )
+
+        is_error, payload = server.call_tool(
+            44, "tg_search",
+            {"q": "Eileen", "chat": "-1001234567001", "topic": 180, "limit": 5},
+        )
+        forum_items = ((payload.get("data") or {}) if isinstance(payload, dict) else {}).get("items") or []
+        forum_scope = ((payload.get("data") or {}) if isinstance(payload, dict) else {}).get("scope") or {}
+        forum_msg_ids = [
+            (item.get("message") or {}).get("id")
+            for item in forum_items if isinstance(item, dict)
+        ]
+        checker.check(
+            "tg_search(chat+topic): isError=false; scope.chat.id=-1001234567001, topic=180; msg 256 bulundu",
+            is_error is False
+            and isinstance(payload, dict)
+            and payload.get("ok") is True
+            and "256" in [str(x) for x in forum_msg_ids]
+            and str((forum_scope.get("chat") or {}).get("id")) == "-1001234567001"
+            and forum_scope.get("topic") == 180,
+            f"isError={is_error}, scope={forum_scope!r}, msg_ids={forum_msg_ids}, payload={str(payload)[:300]}",
+        )
+
+        is_error, payload = server.call_tool(45, "tg_search", {"q": ""})
+        checker.check(
+            "tg_search(q='') → isError=true + VALIDATION_ERROR (boş arama)",
+            is_error is True
+            and isinstance(payload, dict)
+            and payload.get("ok") is False
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(46, "tg_search", {"q": "Regular Show", "topic": 180})
+        checker.check(
+            "tg_search(topic chat'siz) → isError=true + VALIDATION_ERROR",
+            is_error is True
+            and isinstance(payload, dict)
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+
+        checker.section("4d) mükerrer ön kontrol — salt okunur (tg_precheck_upload)")
+        is_error, payload = server.call_tool(
+            47, "tg_get_messages", {"chat": "-1001234567001", "topic": 180, "limit": 1}
+        )
+        caption_msg = (((payload.get("data") or {}).get("items") or [{}])[0]) if isinstance(payload, dict) else {}
+        caption = caption_msg.get("text") or ""
+        checker.check(
+            "msg 256 caption'ı tg_get_messages(topic=180) ile alındı",
+            is_error is False and bool(caption) and caption_msg.get("id") == 256,
+            f"msg_id={caption_msg.get('id')!r}, caption={caption[:80]!r}",
+        )
+        import tempfile
+
+        pc_file = Path(tempfile.gettempdir()) / f"tgapi_mcp_precheck_{os.getpid()}_{int(time.time())}.bin"
+        pc_file.write_bytes(f"TGAPI MCP precheck smoke {os.getpid()}\n".encode("utf-8"))
+        try:
+            is_error, payload = server.call_tool(
+                48, "tg_precheck_upload",
+                {
+                    "file_path": str(pc_file),
+                    "target": "-1001234567001",
+                    "topic": 180,
+                    "caption": caption,
+                    "scan_limit": 100,
+                },
+            )
+            pc_data = payload.get("data") if isinstance(payload, dict) else None
+            pc_matches = pc_data.get("matches") if isinstance(pc_data, dict) else None
+            pc_file_info = pc_data.get("file") if isinstance(pc_data, dict) else None
+            checker.check(
+                "tg_precheck_upload(caption eşleşmesi): isError=false, exists=true, matches dolu",
+                is_error is False
+                and isinstance(payload, dict)
+                and payload.get("ok") is True
+                and isinstance(pc_data, dict)
+                and pc_data.get("exists") is True
+                and isinstance(pc_matches, list)
+                and len(pc_matches) >= 1,
+                f"isError={is_error}, data={str(pc_data)[:400]}",
+            )
+            checker.check(
+                "tg_precheck_upload: match caption nedeni + msg 256; file.sha256 64 hex",
+                isinstance(pc_matches, list)
+                and any(
+                    isinstance(m, dict)
+                    and m.get("message_id") == 256
+                    and "caption" in (m.get("reasons") or [])
+                    for m in pc_matches
+                )
+                and isinstance(pc_file_info, dict)
+                and isinstance(pc_file_info.get("sha256"), str)
+                and len(pc_file_info.get("sha256") or "") == 64,
+                f"matches={str(pc_matches)[:400]}, file={pc_file_info!r}",
+            )
+            is_error, payload = server.call_tool(
+                49, "tg_precheck_upload",
+                {
+                    "file_path": str(pc_file),
+                    "target": "-1001234567001",
+                    "topic": 180,
+                    "caption": f"TGAPI-MCP-olmayan-{os.getpid()}-{int(time.time())}",
+                    "scan_limit": 100,
+                },
+            )
+            pc_data2 = payload.get("data") if isinstance(payload, dict) else None
+            checker.check(
+                "tg_precheck_upload(yanlış caption): isError=false, exists=false",
+                is_error is False
+                and isinstance(pc_data2, dict)
+                and pc_data2.get("exists") is False
+                and (pc_data2.get("matches") or []) == [],
+                f"isError={is_error}, data={str(pc_data2)[:300]}",
+            )
+            is_error, payload = server.call_tool(50, "tg_precheck_upload", {"target": "me"})
+            checker.check(
+                "tg_precheck_upload(file_path yok) → isError=true + VALIDATION_ERROR",
+                is_error is True
+                and isinstance(payload, dict)
+                and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+                f"isError={is_error}, payload={str(payload)[:300]}",
+            )
+        finally:
+            try:
+                pc_file.unlink()
+            except OSError:
+                pass
+
+        checker.section("4e) tg_download — yalnızca şema/istemci doğrulaması (gerçek indirme YOK)")
+        is_error, payload = server.call_tool(51, "tg_download", {"dest_dir": "/tmp/tgapi_mcp_dl"})
+        checker.check(
+            "tg_download(kaynak yok) → isError=true + VALIDATION_ERROR (HTTP çağrısı yok)",
+            is_error is True
+            and isinstance(payload, dict)
+            and payload.get("ok") is False
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(
+            52, "tg_download",
+            {
+                "dest_dir": "/tmp/tgapi_mcp_dl",
+                "chat": "me",
+                "message_id": 450,
+                "message_link": "https://t.me/c/1234567001/256",
+            },
+        )
+        checker.check(
+            "tg_download(message_link + chat/message_id birlikte) → isError=true + VALIDATION_ERROR",
+            is_error is True
+            and isinstance(payload, dict)
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(
+            53, "tg_upload_file",
+            {"file_path": "/tmp/x.bin", "dry_run": True, "reply_to_message_id": 450},
+        )
+        checker.check(
+            "tg_upload_file(reply_to_message_id var, target yok) → isError=true + VALIDATION_ERROR",
+            is_error is True
+            and isinstance(payload, dict)
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+
         checker.section("5) hata yolları (isError=true)")
         is_error, payload = server.call_tool(5, "tg_olmayan_arac", {})
         checker.check(
@@ -357,6 +693,23 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
         )
         checker.check(
             "dry_run=false + target yok → isError=true + VALIDATION_ERROR",
+            is_error is True
+            and isinstance(payload, dict)
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(9, "tg_list_topics", {"chat": "me"})
+        checker.check(
+            "tg_list_topics(chat=me) → isError=true + NOT_A_FORUM",
+            is_error is True
+            and isinstance(payload, dict)
+            and payload.get("ok") is False
+            and (payload.get("error") or {}).get("code") == "NOT_A_FORUM",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(10, "tg_list_topics", {})
+        checker.check(
+            "tg_list_topics chat yok → isError=true + VALIDATION_ERROR",
             is_error is True
             and isinstance(payload, dict)
             and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",

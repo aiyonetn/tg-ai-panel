@@ -525,6 +525,7 @@ async def send_uploaded(
     caption: str = "",
     parse_mode: str | None = None,
     topic: int | None = None,
+    reply_to: Any = None,
     attributes: list[Any] | None = None,
     thumb: str | Path | None = None,
     supports_streaming: bool = True,
@@ -540,7 +541,9 @@ async def send_uploaded(
     }
     if parse_mode:
         kwargs["parse_mode"] = parse_mode
-    if topic is not None:
+    if reply_to is not None:
+        kwargs["reply_to"] = reply_to
+    elif topic is not None:
         kwargs["reply_to"] = int(topic)
     if thumb is not None:
         kwargs["thumb"] = str(thumb)

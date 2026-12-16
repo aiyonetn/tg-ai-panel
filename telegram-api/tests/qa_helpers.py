@@ -12,10 +12,10 @@ from typing import Any, Iterable
 
 import pytest
 
-ACTIVE_STATUSES = ("queued", "running", "uploading", "sending")
+ACTIVE_STATUSES = ("queued", "running", "uploading", "downloading", "sending")
 TERMINAL_STATUSES = ("done", "failed", "canceled")
-JOB_STATUSES = ("queued", "running", "uploading", "sending", "done", "failed", "canceled")
-JOB_KINDS = ("upload", "send_message")
+JOB_STATUSES = ("queued", "running", "uploading", "downloading", "sending", "done", "failed", "canceled")
+JOB_KINDS = ("upload", "send_message", "download")
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
 

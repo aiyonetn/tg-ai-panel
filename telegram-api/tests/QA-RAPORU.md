@@ -276,3 +276,14 @@ Tümü `test` hesabının `me` (Kaydedilenler) sohbetinde, `TGAPI QA qa0216…` 
 | `data/tgapi.sqlite3` | `jobs` tablosu: QA `qa0216` token'lı 119 job; dry-run hız ölçümleri `result_json`'da |
 
 **Sonuç:** Ürün, CONTRACT §8 kabul kriterlerini QA kapsamında karşılıyor; açık P0/P1/P2 bulgu yok. Tek skip, koordinasyon gerektiren canlı restart testidir (birim + dolaylı canlı kanıt + backend'in kopya-DB restart testi ile kapsanmıştır). Tüm gerçek gönderimler yalnızca `test` hesabından `me` hedefine yapılmış, hiçbir silme çağrısı kullanılmamıştır; bırakılan mesajlar §6'da listelenmiştir.
+
+---
+
+## Topic eki (16.12.2026 — CONTRACT §10)
+
+Ayrıntılı rapor: **`tests/QA-TOPICS-RAPORU.md`**. Özet:
+
+- **Yeni testler:** `tests/test_api_topics.py` **55 test** (salt okunur GET: Regular Show 9 öğe/`count=8`, Adventure Time 13 öğe/`count=12`, `q`/`limit`, detay 180 `"🎬 Sezon 07"`/`top_message=256`, 404 `TOPIC_NOT_FOUND`, 400 `NOT_A_FORUM`, 422 doğrulama, `messages?topic=154/180/2`, OpenAPI 14 path + 5 şema + `topic` parametresi, regresyon); `tests/test_mcp.py` 16 → **25 test** (`tools/list` **9 araç**, `tg_list_topics`, `tg_get_messages.topic`, hata yolları).
+- **Koşum:** `tests/logs/topics_final.log` → **260 passed, 1 skipped, 0 failed** (13.07 s; non-send set: topics 55 + MCP 25 + health_auth 27 + errors 27 + reads 14 + resilience 3 + unit 110). Tek skip bilinen `test_restart_persistence`. Gönderim yapan `test_api_uploads.py`/`test_api_media.py` kural gereği koşulmadı (önceki tam koşu: 241 passed/1 skip).
+- **Bulgular:** P0/P1/P2 **yok**. `count`/`items` farkı (General) ve Telegram sırası/emoji başlıklar sözleşmeye uygun; ayrıntı ve sınırlar (`a` hesabı, topic üyeliği/izni, `me` forum değil, silinmiş konu senaryosu, CLI) `QA-TOPICS-RAPORU.md` §4–§5'te.
+- **Kalan mesaj:** Bu ek için **yeni mesaj yok**; `me` son mesaj id **479** (QA mesajları 452–479, 24 adet) ve gruplar (RS 256 / AT 321) değişmedi; silme 0.

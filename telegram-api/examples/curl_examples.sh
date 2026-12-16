@@ -3,20 +3,34 @@
 #
 # Varsayılan çalıştırma GÜVENLİDİR: yalnızca sağlık, hesap listesi, dry_run
 # yükleme (mesaj göndermez), idempotency (dry_run), job listesi, sohbet/mesaj
-# okuma ve hata örneklerini çalıştırır. HİÇBİR mesaj göndermez, HİÇBİR şey silmez.
+# okuma, forum konuları (topics; salt okunur list/detay/mesaj?topic=), arama
+# (search), medya bilgisi (duration/width/height), mükerrer ön kontrol
+# (precheck; dosya hash'ler, mesaj göndermez), webhook kaydı (enabled:false;
+# list/get/patch, test ATILMAZ) ve hata örneklerini çalıştırır. HİÇBİR mesaj
+# göndermez, HİÇBİR şey silmez. Telegram'dan silme yoktur.
 #
-# Gerçek gönderim yapan bölümler (küçük dosya → `me` ve metin mesajı → `me`)
-# açıkça işaretlidir ve YALNIZCA `--send` bayrağıyla çalışır:
+# Opt-in (açıkça istenirse) bölümler:
+#     --send       `me` hedefine küçük dosya + metin mesajı (GERÇEK GÖNDERİM)
+#     --download   `me`'deki mevcut küçük dosyayı /tmp'ye indirir (salt okuma;
+#                  Telegram'dan silme yok; geçici dizin çıkışta silinir)
+#     --sse        dry-run job ile `curl -N` SSE akışı (yavaş; mesaj göndermez)
+#     --webhook    webhook `test` ucu + dry-run job tetikleme (gerçek POST atar;
+#                  önce alıcı: examples/webhook_receiver.py); sonunda enabled:false
+#     --webhook-url URL  test/tetikleme için alıcı URL'si (vars. http://127.0.0.1:8765/hook)
 #
 #     bash examples/curl_examples.sh                 # güvenli (salt okunur + dry_run)
 #     bash examples/curl_examples.sh --send          # + `me` hedefine küçük gerçek gönderim
+#     bash examples/curl_examples.sh --download      # + me'deki küçük dosyayı /tmp'ye indir
+#     bash examples/curl_examples.sh --sse           # + dry-run job ile SSE curl -N
+#     bash examples/curl_examples.sh --webhook       # + webhook test + dry-run tetikleme
 #     bash examples/curl_examples.sh --dry-mb 64     # dry-run dosya boyutu (vars. 32 MiB)
 #     bash examples/curl_examples.sh --help
 #
 # Gereksinimler: bash, curl, python3 (JSON biçimlendirme). API anahtarı `.env`
 # dosyasından (TGAPI_API_KEY) veya ortamdan okunur; ekrana YAZILMAZ.
 # Test kuralı: yalnızca `test` hesabı; gerçek gönderim yalnızca `me` hedefine;
-# v0.1'de silme yoktur. Geçici dosyalar /tmp altında üretilir ve çıkışta silinir.
+# forum gruplarına test mesajı GÖNDERİLMEZ; v0.1'de silme yoktur. Geçici
+# dosyalar /tmp altında üretilir ve çıkışta silinir.
 
 set -u
 
@@ -32,15 +46,26 @@ BASE="${TGAPI_URL:-http://127.0.0.1:${TGAPI_PORT:-8099}}"
 BASE="${BASE%/}"
 API_KEY="${TGAPI_API_KEY:-}"
 SEND=0
+SSE=0
+DOWNLOAD=0
+WEBHOOK=0
+WEBHOOK_URL="${WEBHOOK_URL:-http://127.0.0.1:8765/hook}"
 DRY_MB="${DRY_MB:-32}"
 
 usage() {
-  sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --send) SEND=1 ;;
+    --sse) SSE=1 ;;
+    --download) DOWNLOAD=1 ;;
+    --webhook) WEBHOOK=1 ;;
+    --webhook-url)
+      shift
+      WEBHOOK_URL="${1:-http://127.0.0.1:8765/hook}"
+      ;;
     --dry-mb)
       shift
       DRY_MB="${1:-32}"
@@ -51,7 +76,7 @@ while [ $# -gt 0 ]; do
       exit 0
       ;;
     *)
-      echo "Bilinmeyen argüman: $1 (kullanım: bash examples/curl_examples.sh [--send] [--dry-mb N])" >&2
+      echo "Bilinmeyen argüman: $1 (kullanım: bash examples/curl_examples.sh [--send] [--download] [--sse] [--webhook] [--webhook-url URL] [--dry-mb N])" >&2
       exit 2
       ;;
   esac
@@ -132,6 +157,7 @@ fi
 
 echo "TG AI Panel curl örnekleri — base: $BASE"
 echo "Mod: $([ "$SEND" = "1" ] && echo 'GÜVENLİ + GERÇEK GÖNDERİM (--send): hedef me' || echo 'güvenli (salt okunur + dry_run; gerçek gönderim yok)')"
+echo "Opt-in: download=$([ "$DOWNLOAD" = "1" ] && echo açık || echo kapalı) sse=$([ "$SSE" = "1" ] && echo açık || echo kapalı) webhook=$([ "$WEBHOOK" = "1" ] && echo 'açık (test + tetikleme)' || echo 'kapalı (yalnız kayıt/liste/patch)')"
 echo "Dry-run dosya boyutu: ${DRY_MB} MiB"
 
 TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
@@ -225,6 +251,209 @@ echo "### 9) Mesaj listesi — salt okunur, hedef 'me' (GET /v1/messages?chat=me
 api GET "/v1/messages?chat=me&limit=5" | pretty
 
 # ---------------------------------------------------------------------------
+# Forum konuları (topics) — SALT OKUNUR; mesaj göndermez, silmez.
+# Test forum grupları: -1001234567001 (Regular Show; 9 öğe = General + 8 sezon,
+# count=8) ve -1001234567003 (Adventure Time; 13 öğe, count=12). 'me' forum
+# değildir. Topic ID = mesajlardaki reply_to = topics listesindeki id.
+# ---------------------------------------------------------------------------
+echo
+echo "### 9b) Forum konuları — salt okunur (GET /v1/chats/{chat}/topics...)"
+echo "-- 9b-1) Konu listesi: GET /v1/chats/-1001234567001/topics?limit=10 (Regular Show; 9 öğe, count=8)"
+echo "curl -s -H \"X-API-Key: \$TGAPI_API_KEY\" \"$BASE/v1/chats/-1001234567001/topics?limit=10\" | python3 -m json.tool"
+api GET "/v1/chats/-1001234567001/topics?limit=10" | pretty
+
+echo
+echo "-- 9b-2) Başlıkta arama: GET /v1/chats/-1001234567001/topics?q=Sezon%2007"
+api GET "/v1/chats/-1001234567001/topics?q=Sezon%2007" | pretty
+
+echo
+echo "-- 9b-3) Tek konu: GET /v1/chats/-1001234567001/topics/180 (\"🎬 Sezon 07\", top_message=256)"
+api GET "/v1/chats/-1001234567001/topics/180" | pretty
+
+echo
+echo "-- 9b-4) Konunun mesajları: GET /v1/messages?chat=-1001234567001&topic=154&limit=3 (Sezon 06; reply_to 154)"
+api GET "/v1/messages?chat=-1001234567001&topic=154&limit=3" | pretty
+
+echo
+echo "-- 9b-5) İkinci forum grubu: GET /v1/chats/-1001234567003/topics?limit=100 (Adventure Time; 13 öğe, count=12)"
+api GET "/v1/chats/-1001234567003/topics?limit=100" | pretty
+
+# ---------------------------------------------------------------------------
+# Yeni özellikler — SALT OKUNUR: arama, medya bilgisi, mükerrer ön kontrol,
+# webhook kaydı (enabled:false). İndirme/SSE/test-tetikleme opt-in'dir.
+# ---------------------------------------------------------------------------
+echo
+echo "### 9c) Arama — salt okunur (GET /v1/search)"
+echo "-- 9c-1) Tüm sohbetlerde arama: GET /v1/search?q=Regular%20Show&limit=3"
+echo 'curl -s -H "X-API-Key: $TGAPI_API_KEY" "'"$BASE"'/v1/search?q=Regular%20Show&limit=3" | python3 -m json.tool'
+api GET "/v1/search?q=Regular%20Show&limit=3" | pretty
+
+echo
+echo "-- 9c-2) Forum konusunda arama: GET /v1/search?q=Eileen&chat=-1001234567001&topic=180&limit=5 (msg 256 beklenir)"
+api GET "/v1/search?q=Eileen&chat=-1001234567001&topic=180&limit=5" | pretty
+
+echo
+echo "-- 9c-3) Sohbette arama: GET /v1/search?q=TGAPI&chat=me&limit=3"
+api GET "/v1/search?q=TGAPI&chat=me&limit=3" | pretty
+
+echo
+echo "### 9d) Medya bilgisi — duration/width/height (GET /v1/messages?chat=...&topic=180&limit=1; msg 256)"
+MEDIA_JSON="$(api GET "/v1/messages?chat=-1001234567001&topic=180&limit=1")"
+printf '%s' "$MEDIA_JSON" | pretty
+printf '%s' "$MEDIA_JSON" | python3 -c 'import json,sys
+d=json.load(sys.stdin); d=d.get("data") or d; items=d.get("items") or []
+m=items[0] if items else {}
+doc=((m.get("media") or {}).get("document") or {})
+print("  -> msg", m.get("id"), "duration=", doc.get("duration"), "width=", doc.get("width"), "height=", doc.get("height"))' 2>/dev/null || true
+
+echo
+echo "### 9e) Mükerrer ön kontrol — salt okunur, job oluşturmaz (POST /v1/uploads/precheck)"
+PRECHECK_FILE="$TMP_WORK/precheck_kucuk_${TOKEN}.bin"
+printf 'TGAPI precheck ornegi %s\n' "$TOKEN" > "$PRECHECK_FILE"
+echo "Dosya: $PRECHECK_FILE ($(wc -c < "$PRECHECK_FILE" | tr -d ' ') bayt)"
+PRECHECK_JSON="$(api GET "/v1/messages?chat=-1001234567001&topic=180&limit=1")"
+PRECHECK_CAPTION="$(printf '%s' "$PRECHECK_JSON" | python3 -c 'import json,sys
+d=json.load(sys.stdin); d=d.get("data") or d; items=d.get("items") or []
+m=next((x for x in items if x.get("id")==256), items[0] if items else {})
+print(m.get("text") or "")')"
+echo "-- hedefteki msg 256 caption'ı alındı (ilk 80 karakter): $(printf '%s' "$PRECHECK_CAPTION" | head -c 80 | tr '\n' ' ')..."
+echo "-- 9e-1) caption eşleşmesi (dosya farklı → exists=true, reasons=[caption] beklenir):"
+BODY="$(python3 -c 'import json,sys; print(json.dumps({"target":"-1001234567001","topic":180,"caption":sys.argv[1],"file_path":sys.argv[2],"scan_limit":100}, ensure_ascii=False))' "$PRECHECK_CAPTION" "$PRECHECK_FILE")"
+api POST /v1/uploads/precheck "$BODY" | pretty
+
+echo
+echo "-- 9e-2) yanlış caption + farklı dosya → exists=false beklenir:"
+BODY="$(python3 -c 'import json,sys; print(json.dumps({"target":"-1001234567001","topic":180,"caption":"TGAPI olmayan caption "+sys.argv[1],"file_path":sys.argv[2],"scan_limit":100}, ensure_ascii=False))' "$TOKEN" "$PRECHECK_FILE")"
+api POST /v1/uploads/precheck "$BODY" | pretty
+
+echo
+echo "-- 9e-3) me hedefi + olmayan caption → exists=false beklenir:"
+BODY="$(python3 -c 'import json,sys; print(json.dumps({"target":"me","caption":"olmayan-caption-"+sys.argv[1],"file_path":sys.argv[2]}, ensure_ascii=False))' "$TOKEN" "$PRECHECK_FILE")"
+api POST /v1/uploads/precheck "$BODY" | pretty
+
+echo
+echo "### 9f) Webhook kaydı — REST (MCP aracı yok; DELETE ucu yok; devre dışı bırakma: enabled:false)"
+WEBHOOK_SECRET="${WEBHOOK_SECRET:-tgapi-ornek-sir-${TOKEN}}"
+if [ "$WEBHOOK" = "1" ]; then WH_ENABLED="true"; else WH_ENABLED="false"; fi
+echo "URL: $WEBHOOK_URL · secret: (8+ karakter; örnek değer) · enabled: $WH_ENABLED"
+echo "-- 9f-1) Kayıt: POST /v1/webhooks (secret yalnız bu yanıtta düz metin döner)"
+WH_BODY="$(python3 -c 'import json,sys; print(json.dumps({"url":sys.argv[1],"events":["job.done","job.failed"],"secret":sys.argv[2],"enabled":sys.argv[3]=="true"}, ensure_ascii=False))' "$WEBHOOK_URL" "$WEBHOOK_SECRET" "$WH_ENABLED")"
+WH_RESP="$(api POST /v1/webhooks "$WH_BODY")"
+printf '%s' "$WH_RESP" | pretty
+WH_ID="$(printf '%s' "$WH_RESP" | python3 -c 'import json,sys
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    d={}
+print(((d.get("data") or d) or {}).get("id",""))')"
+if [ -n "$WH_ID" ]; then
+  echo
+  echo "-- 9f-2) Liste: GET /v1/webhooks (secret gizli; secret_set=true)"
+  api GET "/v1/webhooks" | pretty
+
+  echo
+  echo "-- 9f-3) PATCH: GET /v1/webhooks/$WH_ID ile güncelle (olaylar + url aynı; enabled korunur)"
+  api PATCH "/v1/webhooks/$WH_ID" '{"events":["job.done","job.failed"]}' | pretty
+
+  if [ "$WEBHOOK" = "1" ]; then
+    echo
+    echo "-- 9f-4) TEST teslimatı: POST /v1/webhooks/$WH_ID/test — kayıtlı URL'ye webhook.test POST atar"
+    echo "    Alıcı: $WEBHOOK_URL (çalışmıyorsa delivered:false döner; HTTP yine 200)"
+    api POST "/v1/webhooks/$WH_ID/test" | pretty
+
+    echo
+    echo "-- 9f-5) Uçtan uca: dry-run job tetikle (mesaj GÖNDERİLMEZ) → job.done teslimatı alıcıya gider"
+    WH_JOB_ID="$(api POST /v1/uploads "{\"file_path\":\"$DRY_FILE\",\"dry_run\":true,\"concurrency\":8}" | job_id)"
+    echo "    job: $WH_JOB_ID (dry-run; $DRY_FILE)"
+    if [ -n "$WH_JOB_ID" ]; then
+      api GET "/v1/jobs/$WH_JOB_ID/wait?timeout_seconds=180" >/dev/null
+      sleep 2
+    fi
+  else
+    echo
+    echo "-- 9f-4) test teslimatı atlandı (gerçek POST atar): bash examples/curl_examples.sh --webhook"
+    echo "-- 9f-5) uçtan uca job tetikleme atlandı (opt-in): --webhook"
+  fi
+
+  echo
+  echo "-- 9f-6) Teslimat kayıtları: GET /v1/webhooks/$WH_ID/deliveries?limit=5"
+  api GET "/v1/webhooks/$WH_ID/deliveries?limit=5" | pretty
+
+  echo
+  echo "-- 9f-7) Devre dışı bırak: PATCH /v1/webhooks/$WH_ID {\"enabled\":false} (silme yok; listede kalır)"
+  api PATCH "/v1/webhooks/$WH_ID" '{"enabled":false}' | pretty
+else
+  echo "UYARI: webhook kaydı oluşturulamadı (uç henüz canlı değil olabilir): $WH_RESP" >&2
+fi
+
+echo
+echo "### 9g) SSE — job olayları (GET /v1/jobs/{job_id}/events; opt-in: --sse)"
+if [ "$SSE" = "1" ]; then
+  echo "-- dry-run job başlat (mesaj GÖNDERİLMEZ; $DRY_FILE):"
+  SSE_ID="$(api POST /v1/uploads "{\"file_path\":\"$DRY_FILE\",\"dry_run\":true,\"concurrency\":8}" | job_id)"
+  echo "    job: $SSE_ID"
+  if [ -n "$SSE_ID" ]; then
+    echo "-- curl -N -H \"X-API-Key: \$TGAPI_API_KEY\" \"$BASE/v1/jobs/$SSE_ID/events?timeout_seconds=60\""
+    curl -sS -N -H "X-API-Key: $API_KEY" -H 'Accept: text/event-stream' \
+      "$BASE/v1/jobs/$SSE_ID/events?timeout_seconds=60" || true
+    echo
+    echo "-- (akış bitti: event: job ... event: end; SSE EventSource başlık gönderemez → fetch/curl -H kullanın)"
+  fi
+else
+  echo "SSE bölümü atlandı (opt-in): bash examples/curl_examples.sh --sse"
+  echo "  Örnek: curl -N -H \"X-API-Key: \$TGAPI_API_KEY\" \"$BASE/v1/jobs/JOB_ID/events?timeout_seconds=60\""
+fi
+
+echo
+echo "### 9h) İndirme — POST /v1/downloads (opt-in: --download; yalnız me'deki mevcut küçük dosya)"
+if [ "$DOWNLOAD" = "1" ]; then
+  ME_JSON="$(api GET "/v1/messages?chat=me&limit=100")"
+  DL_PICK="$(printf '%s' "$ME_JSON" | python3 -c 'import json,sys
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    d={}
+d=d.get("data") or d
+items=d.get("items") or []
+cands=[]
+for m in items:
+    doc=((m.get("media") or {}).get("document") or {})
+    size=doc.get("size")
+    if isinstance(size,int) and 0 < size <= 2*1024*1024:
+        cands.append((size, m.get("id")))
+cands.sort()
+print(cands[0][1] if cands else "")')"
+  if [ -n "$DL_PICK" ]; then
+    DL_DIR="$TMP_WORK/indirilenler_$TOKEN"
+    echo "-- kaynak: me / message_id=$DL_PICK; hedef dizin: $DL_DIR (çıkışta silinir; Telegram'dan silme yok)"
+    DL_BODY="$(python3 -c 'import json,sys; print(json.dumps({"chat":"me","message_id":int(sys.argv[1]),"dest_dir":sys.argv[2]}))' "$DL_PICK" "$DL_DIR")"
+    echo "-- 9h-1) POST /v1/downloads (chat+message_id):"
+    DL_RESP="$(api POST /v1/downloads "$DL_BODY")"
+    printf '%s' "$DL_RESP" | pretty
+    DL_ID="$(printf '%s' "$DL_RESP" | job_id)"
+    if [ -n "$DL_ID" ]; then
+      echo "-- bekle: GET /v1/jobs/$DL_ID/wait?timeout_seconds=180"
+      api GET "/v1/jobs/$DL_ID/wait?timeout_seconds=180" | pretty
+      echo "-- indirilen dosyalar:"
+      ls -la "$DL_DIR" 2>/dev/null || echo "  (dizin yok)"
+      echo "-- 9h-2) İkinci indirme aynı hedefe (otomatik sonek ' (1)' beklenir; ilk dosya korunur):"
+      DL2_ID="$(api POST /v1/downloads "$DL_BODY" | job_id)"
+      if [ -n "$DL2_ID" ]; then
+        api GET "/v1/jobs/$DL2_ID/wait?timeout_seconds=180" | pretty
+        ls -la "$DL_DIR" 2>/dev/null || true
+      fi
+      echo "-- 9h-3) GET /v1/jobs?kind=download&limit=5:"
+      api GET "/v1/jobs?kind=download&limit=5" | pretty
+    fi
+  else
+    echo "UYARI: me'de <=2 MiB küçük dosya mesajı bulunamadı; indirme örneği atlandı." >&2
+  fi
+else
+  echo "İndirme bölümü atlandı (opt-in): bash examples/curl_examples.sh --download"
+  echo "  Yalnızca me'deki mevcut küçük dosya /tmp'ye indirilir; çıkışta geçici dizin silinir."
+fi
+
+# ---------------------------------------------------------------------------
 echo
 echo "### 10) Hata zarfı örnekleri"
 show_err "10a) Anahtarsız istek → 401 UNAUTHORIZED:" "$BASE/v1/accounts"
@@ -240,6 +469,45 @@ show_err "10f) Geçersiz concurrency → 422 VALIDATION_ERROR (dry_run; yükleme
   -X POST "$BASE/v1/uploads" -H "X-API-Key: $API_KEY" \
   -H 'Content-Type: application/json' -d "{\"file_path\":\"$DRY_FILE\",\"dry_run\":true,\"concurrency\":99}"
 
+echo
+echo "### 10c) Yeni özellik hata zarfı örnekleri — salt okunur"
+show_err "10j) Arama: q boş → 422 VALIDATION_ERROR:" \
+  "$BASE/v1/search?q=" -H "X-API-Key: $API_KEY"
+show_err "10k) Arama: forum olmayan sohbet + topic → 400 NOT_A_FORUM:" \
+  "$BASE/v1/search?q=test&chat=-1001234567002&topic=5" -H "X-API-Key: $API_KEY"
+show_err "10l) Arama: topic chat'siz → 422 VALIDATION_ERROR:" \
+  "$BASE/v1/search?q=test&topic=5" -H "X-API-Key: $API_KEY"
+show_err "10m) Precheck: olmayan dosya → 400 FILE_NOT_FOUND:" \
+  -X POST "$BASE/v1/uploads/precheck" -H "X-API-Key: $API_KEY" \
+  -H 'Content-Type: application/json' -d '{"target":"me","file_path":"/tmp/tgapi-olmayan-dosya-zzz.bin"}'
+show_err "10n) Precheck: forum olmayan me + topic → 400 NOT_A_FORUM:" \
+  -X POST "$BASE/v1/uploads/precheck" -H "X-API-Key: $API_KEY" \
+  -H 'Content-Type: application/json' -d "{\"target\":\"me\",\"topic\":5,\"file_path\":\"$PRECHECK_FILE\"}"
+show_err "10o) Precheck: target yok → 422 VALIDATION_ERROR:" \
+  -X POST "$BASE/v1/uploads/precheck" -H "X-API-Key: $API_KEY" \
+  -H 'Content-Type: application/json' -d "{\"file_path\":\"$PRECHECK_FILE\",\"caption\":\"x\"}"
+show_err "10p) Precheck: geçersiz hash → 422 VALIDATION_ERROR:" \
+  -X POST "$BASE/v1/uploads/precheck" -H "X-API-Key: $API_KEY" \
+  -H 'Content-Type: application/json' -d "{\"target\":\"me\",\"file_path\":\"$PRECHECK_FILE\",\"hash\":\"zz\"}"
+show_err "10q) İndirme: kaynak yok → 422 VALIDATION_ERROR:" \
+  -X POST "$BASE/v1/downloads" -H "X-API-Key: $API_KEY" \
+  -H 'Content-Type: application/json' -d '{"dest_dir":"/tmp/tgapi_dl_ornek"}'
+show_err "10r) İndirme: geçersiz link → 400 LINK_INVALID:" \
+  -X POST "$BASE/v1/downloads" -H "X-API-Key: $API_KEY" \
+  -H 'Content-Type: application/json' -d '{"message_link":"https://example.com/x","dest_dir":"/tmp/tgapi_dl_ornek"}'
+show_err "10s) İndirme: izin dışı dest_dir → 403 PATH_NOT_ALLOWED / 400 DEST_INVALID:" \
+  -X POST "$BASE/v1/downloads" -H "X-API-Key: $API_KEY" \
+  -H 'Content-Type: application/json' -d '{"chat":"me","message_id":444,"dest_dir":"/etc/tgapi_dl_ornek"}'
+
+echo
+echo "### 10b) Topic hata zarfı örnekleri — salt okunur"
+show_err "10g) Forum olmayan sohbet (me) → 400 NOT_A_FORUM:" \
+  "$BASE/v1/chats/me/topics" -H "X-API-Key: $API_KEY"
+show_err "10h) Olmayan forum konusu → 404 TOPIC_NOT_FOUND:" \
+  "$BASE/v1/chats/-1001234567001/topics/999999" -H "X-API-Key: $API_KEY"
+show_err "10i) Forum olmayan sohbet + topic filtresi → 400 NOT_A_FORUM:" \
+  "$BASE/v1/messages?chat=-1001234567002&topic=5" -H "X-API-Key: $API_KEY"
+
 # ---------------------------------------------------------------------------
 # GERÇEK GÖNDERİM BÖLÜMLERİ — yalnızca `--send` ile çalışır; hedef daima `me`
 # (Kaydedilenler). Test mesajları küçüktür ve v0.1'de silinmez; Kaydedilenler'de
@@ -253,6 +521,7 @@ if [ "$SEND" != "1" ]; then
   echo "    Çalıştırmak için: bash examples/curl_examples.sh --send"
   echo
   echo "Güvenli örnekler tamamlandı. Gerçek gönderim yapılmadı."
+  echo "Opt-in: --download (me'deki küçük dosyayı /tmp'ye indir), --sse (dry-run job + curl -N), --webhook (test + tetikleme; alıcı gerekir)."
   exit 0
 fi
 

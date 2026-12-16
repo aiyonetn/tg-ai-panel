@@ -1,8 +1,17 @@
-"""MCP stdio sunucusu testleri: `mcp_server.py` alt süreç olarak (CONTRACT §6).
+"""MCP stdio sunucusu testleri: `mcp_server.py` alt süreç olarak (CONTRACT §6 + §10.5 + §11–§17).
 
-Kapsam: initialize → notifications/initialized → ping → tools/list (8 araç) →
-tg_health / tg_list_accounts / tg_get_messages (salt okunur) → geçersiz araç ve
-eksik parametre hataları (`isError=true`). Gerçek mesaj gönderilmez, silme yoktur.
+Kapsam: initialize → notifications/initialized → ping → tools/list (**12 araç**:
+`tg_search`, `tg_precheck_upload`, `tg_download` dahil) → tg_health /
+tg_list_accounts / tg_get_messages (salt okunur) → tg_get_messages `topic`
+filtresi → tg_list_topics (forum listesi, `q`, forum olmayan sohbette hata) →
+tg_search (global `Regular Show`, chat+topic `Eileen` → msg 256; boş `q` hata) →
+tg_precheck_upload (salt okunur grup taraması; msg 256 caption → `exists=true`;
+forum olmayan + topic → hata) → şema alanları (`tg_send_message` /
+`tg_upload_file` `reply_to_message_id`, `tg_upload_file` `precheck`,
+`tg_search`/`tg_precheck_upload`/`tg_download` parametreleri) → geçersiz araç ve
+eksik parametre hataları (`isError=true`). Gerçek mesaj GÖNDERİLMEZ, gerçek
+download/send MCP çağrısı yapılmaz, silme yoktur; tüm araç çağrıları salt
+okunurdur (GET / precheck) ve `test` hesabıyla sınırlıdır.
 
 `mcp_server.py` yoksa veya canlı API yoksa skip + not (QA-RAPORU.md).
 """
@@ -37,6 +46,10 @@ EXPECTED_TOOLS = [
     "tg_wait_job",
     "tg_list_chats",
     "tg_get_messages",
+    "tg_list_topics",
+    "tg_search",
+    "tg_precheck_upload",
+    "tg_download",
 ]
 
 
@@ -204,16 +217,17 @@ def test_mcp_ping(mcp):
     assert isinstance(resp.get("result"), dict), f"ping result: {resp}"
 
 
-def test_mcp_tools_list_has_eight_tools_with_schemas(mcp):
+def test_mcp_tools_list_has_twelve_tools_with_schemas(mcp):
+    """CONTRACT §10.5 + §17: `tools/list` 12 araç döner (`tg_search`, `tg_precheck_upload`, `tg_download` dahil)."""
     resp = mcp.request("tools/list")
     assert "error" not in resp, f"tools/list hatası: {resp}"
     result = resp["result"]
     tools = result.get("tools")
     assert isinstance(tools, list), f"tools list değil: {result}"
     names = [t.get("name") for t in tools]
-    assert len(tools) == 8, f"8 araç beklendi, gelen {len(tools)}: {names}"
+    assert len(tools) == 12, f"12 araç beklendi, gelen {len(tools)}: {names}"
     assert names == EXPECTED_TOOLS or sorted(names) == sorted(EXPECTED_TOOLS), f"araç adları: {names}"
-    assert len(set(names)) == 8, f"araç adları benzersiz değil: {names}"
+    assert len(set(names)) == 12, f"araç adları benzersiz değil: {names}"
     by_name = {t["name"]: t for t in tools}
     for name, tool in by_name.items():
         assert isinstance(tool.get("description"), str) and tool["description"], f"{name}: açıklama yok"
@@ -232,6 +246,104 @@ def test_mcp_tools_list_has_eight_tools_with_schemas(mcp):
     job_schema = by_name["tg_get_job"]["inputSchema"]
     assert "job_id" in job_schema.get("properties", {}), f"tg_get_job.job_id şemada yok: {job_schema}"
     assert "job_id" in (job_schema.get("required") or []), "tg_get_job: job_id required değil"
+    # CONTRACT §10.5: tg_list_topics (chat zorunlu; account/limit/q opsiyonel)
+    topics_schema = by_name["tg_list_topics"]["inputSchema"]
+    topics_props = topics_schema.get("properties") or {}
+    assert "chat" in topics_props, f"tg_list_topics.chat şemada yok: {topics_schema}"
+    assert "chat" in (topics_schema.get("required") or []), "tg_list_topics: chat required değil"
+    assert set(topics_schema.get("required") or []) == {"chat"}, (
+        f"tg_list_topics yalnız chat zorunlu olmalı: {topics_schema.get('required')!r}"
+    )
+    for opt in ("account", "limit", "q"):
+        assert opt in topics_props, f"tg_list_topics.{opt} şemada yok: {sorted(topics_props)}"
+        assert opt not in (topics_schema.get("required") or []), f"tg_list_topics.{opt} opsiyonel olmalı"
+    topics_limit = topics_props["limit"]
+    assert topics_limit.get("type") == "integer", f"tg_list_topics.limit: {topics_limit}"
+    assert (topics_limit.get("minimum"), topics_limit.get("maximum")) == (1, 100), (
+        f"tg_list_topics.limit 1..100 olmalı: {topics_limit}"
+    )
+    assert topics_props["q"].get("type") == "string", f"tg_list_topics.q: {topics_props['q']}"
+    # CONTRACT §10.5: tg_get_messages `topic` parametresi (opsiyonel, integer >= 1)
+    messages_schema = by_name["tg_get_messages"]["inputSchema"]
+    messages_props = messages_schema.get("properties") or {}
+    assert "topic" in messages_props, f"tg_get_messages.topic şemada yok: {sorted(messages_props)}"
+    assert "topic" not in (messages_schema.get("required") or []), "tg_get_messages.topic opsiyonel olmalı"
+    message_topic = messages_props["topic"]
+    assert message_topic.get("type") == "integer", f"tg_get_messages.topic tipi: {message_topic}"
+    assert message_topic.get("minimum") == 1, f"tg_get_messages.topic minimum 1 olmalı: {message_topic}"
+    assert "chat" in (messages_schema.get("required") or []), "tg_get_messages: chat required değil"
+    # CONTRACT §13 + §17: tg_search (q zorunlu 1..200; chat/topic/limit/offset_id/account opsiyonel)
+    search_schema = by_name["tg_search"]["inputSchema"]
+    search_props = search_schema.get("properties") or {}
+    assert search_schema.get("required") == ["q"], f"tg_search yalnız q zorunlu olmalı: {search_schema.get('required')!r}"
+    assert "q" in search_props and search_props["q"].get("type") == "string", f"tg_search.q: {search_props.get('q')!r}"
+    assert (search_props["q"].get("minLength"), search_props["q"].get("maxLength")) == (1, 200), (
+        f"tg_search.q 1..200 olmalı: {search_props['q']}"
+    )
+    for opt in ("chat", "topic", "limit", "offset_id", "account"):
+        assert opt in search_props, f"tg_search.{opt} şemada yok: {sorted(search_props)}"
+        assert opt not in (search_schema.get("required") or []), f"tg_search.{opt} opsiyonel olmalı"
+    assert search_props["topic"].get("type") == "integer" and search_props["topic"].get("minimum") == 1, (
+        f"tg_search.topic: {search_props['topic']}"
+    )
+    assert (search_props["limit"].get("minimum"), search_props["limit"].get("maximum")) == (1, 100), (
+        f"tg_search.limit 1..100 olmalı: {search_props['limit']}"
+    )
+    # CONTRACT §14.1 + §17: tg_precheck_upload (file_path + target zorunlu; topic/caption/hash/scan_limit/account opsiyonel)
+    pre_schema = by_name["tg_precheck_upload"]["inputSchema"]
+    pre_props = pre_schema.get("properties") or {}
+    assert set(pre_schema.get("required") or []) == {"file_path", "target"}, (
+        f"tg_precheck_upload required file_path+target olmalı: {pre_schema.get('required')!r}"
+    )
+    for req in ("file_path", "target"):
+        assert req in pre_props, f"tg_precheck_upload.{req} şemada yok: {sorted(pre_props)}"
+    for opt in ("topic", "caption", "hash", "scan_limit", "account"):
+        assert opt in pre_props, f"tg_precheck_upload.{opt} şemada yok: {sorted(pre_props)}"
+        assert opt not in (pre_schema.get("required") or []), f"tg_precheck_upload.{opt} opsiyonel olmalı"
+    assert (pre_props["scan_limit"].get("minimum"), pre_props["scan_limit"].get("maximum")) == (1, 200), (
+        f"tg_precheck_upload.scan_limit 1..200 olmalı: {pre_props['scan_limit']}"
+    )
+    assert pre_props["topic"].get("type") == "integer" and pre_props["topic"].get("minimum") == 1, (
+        f"tg_precheck_upload.topic: {pre_props['topic']}"
+    )
+    assert pre_props["hash"].get("type") == "string", f"tg_precheck_upload.hash: {pre_props['hash']}"
+    # CONTRACT §15 + §17: tg_download (dest_dir zorunlu; kaynak message_link VEYA chat+message_id; wait_seconds)
+    dl_schema = by_name["tg_download"]["inputSchema"]
+    dl_props = dl_schema.get("properties") or {}
+    assert set(dl_schema.get("required") or []) == {"dest_dir"}, (
+        f"tg_download yalnız dest_dir zorunlu olmalı: {dl_schema.get('required')!r}"
+    )
+    for opt in ("message_link", "chat", "message_id", "filename", "account", "idempotency_key", "wait_seconds"):
+        assert opt in dl_props, f"tg_download.{opt} şemada yok: {sorted(dl_props)}"
+        assert opt not in (dl_schema.get("required") or []), f"tg_download.{opt} opsiyonel olmalı"
+    assert dl_props["message_link"].get("type") == "string", f"tg_download.message_link: {dl_props['message_link']}"
+    assert dl_props["message_id"].get("type") == "integer" and dl_props["message_id"].get("minimum") == 1, (
+        f"tg_download.message_id: {dl_props['message_id']}"
+    )
+    # CONTRACT §12 + §14.2: reply_to_message_id (send + upload), precheck (upload)
+    upload_schema = by_name["tg_upload_file"]["inputSchema"]
+    upload_props = upload_schema.get("properties") or {}
+    assert upload_props.get("reply_to_message_id", {}).get("type") == "integer", (
+        f"tg_upload_file.reply_to_message_id: {upload_props.get('reply_to_message_id')!r}"
+    )
+    assert upload_props["reply_to_message_id"].get("minimum") == 1, (
+        f"tg_upload_file.reply_to_message_id minimum 1: {upload_props['reply_to_message_id']}"
+    )
+    assert "reply_to_message_id" not in (upload_schema.get("required") or []), (
+        "tg_upload_file.reply_to_message_id opsiyonel olmalı"
+    )
+    assert upload_props.get("precheck", {}).get("type") == "boolean", f"tg_upload_file.precheck: {upload_props.get('precheck')!r}"
+    assert "precheck" not in (upload_schema.get("required") or []), "tg_upload_file.precheck opsiyonel olmalı"
+    send_props = send_schema.get("properties") or {}
+    assert send_props.get("reply_to_message_id", {}).get("type") == "integer", (
+        f"tg_send_message.reply_to_message_id: {send_props.get('reply_to_message_id')!r}"
+    )
+    assert send_props["reply_to_message_id"].get("minimum") == 1, (
+        f"tg_send_message.reply_to_message_id minimum 1: {send_props['reply_to_message_id']}"
+    )
+    assert "reply_to_message_id" not in (send_schema.get("required") or []), (
+        "tg_send_message.reply_to_message_id opsiyonel olmalı"
+    )
     assert by_name["tg_health"]["inputSchema"].get("properties", {}) == {} or not by_name["tg_health"]["inputSchema"].get("required"), (
         "tg_health parametre gerektirmemeli"
     )
@@ -286,6 +398,296 @@ def test_mcp_tg_get_messages_call(mcp):
         assert isinstance(item, dict) and "id" in item and "text" in item, f"mesaj öğesi: {item!r}"
 
 
+def _reply_targets(item: dict) -> set[int]:
+    """Mesaj `reply_to` alanındaki konu/mesaj ID'leri."""
+    reply_to = item.get("reply_to")
+    if isinstance(reply_to, dict):
+        out: set[int] = set()
+        for key in ("reply_to_msg_id", "reply_to_top_id"):
+            value = reply_to.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                out.add(value)
+        return out
+    if isinstance(reply_to, int) and not isinstance(reply_to, bool):
+        return {reply_to}
+    return set()
+
+
+def test_mcp_tg_get_messages_topic_call(mcp):
+    """CONTRACT §10.5: `tg_get_messages` `topic=154` → yalnız Sezon 06 mesajları (salt okunur)."""
+    result = mcp.call_tool(
+        "tg_get_messages",
+        {"account": "test", "chat": "-1001234567001", "topic": 154, "limit": 3},
+    )
+    assert result.get("isError") in (False, None), f"tg_get_messages(topic) hata döndürdü: {result}"
+    payload = mcp.tool_payload(result)
+    assert payload.get("ok") is True, f"tg_get_messages(topic) zarfı: {payload}"
+    data = payload.get("data")
+    assert isinstance(data, dict), f"tg_get_messages(topic) data: {data!r}"
+    assert set(data.keys()) == {"items", "count"}, f"yanıt şekli {{items, count}} olmalı: {sorted(data)}"
+    items = data.get("items")
+    assert isinstance(items, list), f"tg_get_messages(topic).items list değil: {data!r}"
+    assert [item.get("id") for item in items] == [255, 254, 179], (
+        f"topic=154 ilk 3 mesaj [255, 254, 179] beklendi: {[i.get('id') for i in items]}"
+    )
+    assert data.get("count") == len(items), f"count ({data.get('count')}) != len(items) ({len(items)})"
+    for item in items:
+        targets = _reply_targets(item)
+        assert 154 in targets, f"mesaj {item.get('id')} reply_to'su 154 değil: {item.get('reply_to')!r}"
+        assert targets <= {154}, f"mesaj {item.get('id')} reply_to'sunda başka konu var: {item.get('reply_to')!r}"
+
+
+def test_mcp_tg_list_topics_call(mcp):
+    """CONTRACT §10.5: `tg_list_topics` (chat, limit=3) → isError=false, items [180, 154, 117]."""
+    result = mcp.call_tool(
+        "tg_list_topics", {"account": "test", "chat": "-1001234567001", "limit": 3}
+    )
+    assert result.get("isError") in (False, None), f"tg_list_topics hata döndürdü: {result}"
+    payload = mcp.tool_payload(result)
+    assert payload.get("ok") is True, f"tg_list_topics zarfı: {payload}"
+    assert isinstance(payload.get("request_id"), str) and payload["request_id"], "request_id yok"
+    data = payload.get("data")
+    assert isinstance(data, dict), f"tg_list_topics data: {data!r}"
+    chat = data.get("chat")
+    assert isinstance(chat, dict) and chat.get("id") == -1001234567001, f"tg_list_topics.chat: {chat!r}"
+    assert chat.get("is_forum") is True, f"chat.is_forum: {chat.get('is_forum')!r}"
+    items = data.get("items")
+    assert isinstance(items, list), f"tg_list_topics.items list değil: {data!r}"
+    assert len(items) == 3, f"limit=3 ile 3 öğe beklendi: {len(items)}"
+    assert data.get("count") == 8, f"toplam konu sayısı (count) 8 beklendi: {data.get('count')!r}"
+    assert [item.get("id") for item in items] == [180, 154, 117], (
+        f"topic sırası [180, 154, 117] beklendi: {[i.get('id') for i in items]}"
+    )
+    for item in items:
+        for key in (
+            "id",
+            "title",
+            "top_message",
+            "unread_count",
+            "closed",
+            "pinned",
+            "hidden",
+            "date",
+            "icon_color",
+        ):
+            assert key in item, f"tg_list_topics öğesinde {key} yok: {item!r}"
+        assert isinstance(item["title"], str) and item["title"], f"topic.title: {item['title']!r}"
+        for key in ("id", "top_message", "unread_count", "icon_color"):
+            assert isinstance(item[key], int) and not isinstance(item[key], bool), (
+                f"topic.{key} int değil: {item[key]!r}"
+            )
+        for key in ("closed", "pinned", "hidden"):
+            assert isinstance(item[key], bool), f"topic.{key} bool değil: {item[key]!r}"
+        assert item["date"] is None or isinstance(item["date"], str), f"topic.date: {item['date']!r}"
+    assert items[0]["title"] == "🎬 Sezon 07", f"180 başlığı: {items[0]['title']!r}"
+
+
+def test_mcp_tg_list_topics_q_filter(mcp):
+    """`tg_list_topics` `q` parametresi MCP üzerinden API'ye iletilir: `q="Sezon 07"` → [180]."""
+    result = mcp.call_tool(
+        "tg_list_topics",
+        {"account": "test", "chat": "-1001234567001", "q": "Sezon 07"},
+    )
+    assert result.get("isError") in (False, None), f"tg_list_topics(q) hata döndürdü: {result}"
+    payload = mcp.tool_payload(result)
+    assert payload.get("ok") is True, f"tg_list_topics(q) zarfı: {payload}"
+    data = payload.get("data")
+    assert isinstance(data, dict), f"tg_list_topics(q) data: {data!r}"
+    items = data.get("items")
+    assert isinstance(items, list), f"tg_list_topics(q).items: {data!r}"
+    assert [item.get("id") for item in items] == [180], f"q=Sezon 07 sonucu: {[i.get('id') for i in items]}"
+    assert data.get("count") == 1, f"q=Sezon 07 count: {data.get('count')!r}"
+
+
+def test_mcp_tg_list_topics_non_forum_is_error(mcp):
+    """`me` forum değil → `tg_list_topics` isError=true + NOT_A_FORUM zarfı."""
+    result = mcp.call_tool("tg_list_topics", {"account": "test", "chat": "me"})
+    assert result.get("isError") is True, f"me için isError=true olmalı: {result}"
+    payload = mcp.tool_payload(result)
+    assert payload.get("ok") is False, f"hata zarfı: {payload}"
+    err = payload.get("error")
+    assert isinstance(err, dict) and err.get("code") == "NOT_A_FORUM", f"error: {err!r}"
+    assert err.get("retryable") is False, f"NOT_A_FORUM retryable=false olmalı: {err!r}"
+    assert isinstance(payload.get("request_id"), str) and payload["request_id"]
+
+
+def test_mcp_tg_list_topics_unknown_chat_is_error(mcp):
+    """Bilinmeyen sohbet hedefi MCP üzerinden hata zarfı döner: isError=true."""
+    result = mcp.call_tool("tg_list_topics", {"account": "test", "chat": "-1009999999999"})
+    assert result.get("isError") is True, f"bilinmeyen chat isError=true olmalı: {result}"
+    payload = mcp.tool_payload(result)
+    assert payload.get("ok") is False, f"hata zarfı: {payload}"
+    err = payload.get("error")
+    assert isinstance(err, dict) and err.get("code") in ("TARGET_INVALID", "NOT_FOUND"), f"error: {err!r}"
+    assert isinstance(payload.get("request_id"), str) and payload["request_id"]
+
+
+def test_mcp_tg_get_messages_topic_non_forum_is_error(mcp):
+    """`tg_get_messages` `topic` ile `me` hedefi: isError=true + NOT_A_FORUM."""
+    result = mcp.call_tool(
+        "tg_get_messages", {"account": "test", "chat": "me", "topic": 1, "limit": 3}
+    )
+    assert result.get("isError") is True, f"me+topic isError=true olmalı: {result}"
+    payload = mcp.tool_payload(result)
+    assert payload.get("ok") is False, f"hata zarfı: {payload}"
+    err = payload.get("error")
+    assert isinstance(err, dict) and err.get("code") == "NOT_A_FORUM", f"error: {err!r}"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"chat": "-1001234567001", "topic": 0, "limit": 3},
+        {"chat": "-1001234567001", "topic": "abc", "limit": 3},
+    ],
+)
+def test_mcp_tg_get_messages_invalid_topic_is_error(mcp, arguments):
+    """`tg_get_messages` `topic` 0/metin → MCP tarafında doğrulama hatası, isError=true."""
+    result = mcp.call_tool("tg_get_messages", arguments)
+    assert result.get("isError") is True, f"geçersiz topic isError=true olmalı: {result}"
+    payload = mcp.tool_payload(result)
+    assert payload.get("ok") is False, f"hata zarfı: {payload}"
+    err = payload.get("error")
+    assert isinstance(err, dict) and err.get("code") == "VALIDATION_ERROR", f"error: {err!r}"
+
+
+# ---------------------------------------------------------------------------
+# tools/call — CONTRACT §13/§14 yeni araçlar (salt okunur: search + precheck)
+# ---------------------------------------------------------------------------
+def test_mcp_tg_search_call(mcp):
+    """`tg_search` global arama (`q="Regular Show"`, `limit=2`) → isError=false; scope.global=true; items 1..2."""
+    result = mcp.call_tool("tg_search", {"q": "Regular Show", "limit": 2})
+    assert result.get("isError") in (False, None), f"tg_search hata döndürdü: {result}"
+    payload = mcp.tool_payload(result)
+    assert payload.get("ok") is True, f"tg_search zarfı: {payload}"
+    assert isinstance(payload.get("request_id"), str) and payload["request_id"]
+    data = payload.get("data")
+    assert isinstance(data, dict), f"tg_search data: {data!r}"
+    assert data.get("query") == "Regular Show", f"query: {data.get('query')!r}"
+    scope = data.get("scope") or {}
+    assert scope.get("global") is True, f"scope.global: {scope.get('global')!r}"
+    assert scope.get("chat") is None and scope.get("topic") is None, f"scope: {scope!r}"
+    items = data.get("items")
+    assert isinstance(items, list) and 1 <= len(items) <= 2, f"tg_search items: {items!r}"
+    assert data.get("count") == len(items), f"count: {data.get('count')!r}"
+    for item in items:
+        chat = item.get("chat")
+        message = item.get("message")
+        assert isinstance(chat, dict), f"search item chat: {chat!r}"
+        assert isinstance(chat.get("id"), int) and chat["id"] != 0, f"chat.id: {chat.get('id')!r}"
+        assert isinstance(chat.get("title"), str) and chat["title"], f"chat.title: {chat!r}"
+        assert isinstance(chat.get("type"), str) and chat["type"], f"chat.type: {chat!r}"
+        assert isinstance(message, dict), f"search item message: {message!r}"
+        for key in ("id", "date", "sender_id", "text", "reply_to", "media"):
+            assert key in message, f"search message.{key} yok: {sorted(message)}"
+        assert isinstance(message["id"], int) and message["id"] > 0
+    assert any("regular show" in (it["message"].get("text") or "").lower() for it in items), (
+        "tg_search 'Regular Show' sonuçlarında metinde 'Regular Show' geçen öğe yok"
+    )
+
+
+def test_mcp_tg_search_chat_topic_call(mcp):
+    """`tg_search` chat+topic (RS 180, `q="Eileen"`) → msg 256; scope.chat forum + scope.topic=180."""
+    result = mcp.call_tool(
+        "tg_search",
+        {"account": "test", "chat": "-1001234567001", "topic": 180, "q": "Eileen", "limit": 5},
+    )
+    assert result.get("isError") in (False, None), f"tg_search(chat+topic) hata döndürdü: {result}"
+    payload = mcp.tool_payload(result)
+    assert payload.get("ok") is True, f"tg_search(chat+topic) zarfı: {payload}"
+    data = payload.get("data") or {}
+    scope = data.get("scope") or {}
+    assert scope.get("global") is False, f"scope.global: {scope.get('global')!r}"
+    assert (scope.get("chat") or {}).get("id") == -1001234567001, f"scope.chat: {scope.get('chat')!r}"
+    assert (scope.get("chat") or {}).get("is_forum") is True, f"scope.chat.is_forum: {scope.get('chat')!r}"
+    assert scope.get("topic") == 180, f"scope.topic: {scope.get('topic')!r}"
+    items = data.get("items")
+    assert isinstance(items, list) and items, f"tg_search items: {items!r}"
+    ids = [it.get("message", {}).get("id") for it in items]
+    assert 256 in ids, f"topic 180 'Eileen' aramasında msg 256 yok: {ids!r}"
+    msg256 = [it for it in items if it["message"]["id"] == 256][0]
+    assert "eileen" in (msg256["message"].get("text") or "").lower(), f"msg 256 text: {msg256['message'].get('text')!r}"
+
+
+def test_mcp_tg_search_empty_q_is_error(mcp):
+    """`tg_search` boş `q` → isError=true + `VALIDATION_ERROR` zarfı (salt okunur; API'ye zarar vermez)."""
+    result = mcp.call_tool("tg_search", {"q": ""})
+    assert result.get("isError") is True, f"boş q isError=true olmalı: {result}"
+    payload = mcp.tool_payload(result)
+    assert payload.get("ok") is False, f"hata zarfı: {payload}"
+    err = payload.get("error")
+    assert isinstance(err, dict) and err.get("code") == "VALIDATION_ERROR", f"error: {err!r}"
+    assert isinstance(err.get("message"), str) and err["message"], f"error.message: {err!r}"
+
+
+def test_mcp_tg_search_non_forum_topic_is_error(mcp):
+    """`tg_search` forum olmayan sohbet + `topic` → isError=true + `NOT_A_FORUM` zarfı."""
+    result = mcp.call_tool("tg_search", {"account": "test", "chat": "-1001234567002", "topic": 5, "q": "x"})
+    assert result.get("isError") is True, f"non-forum+topic isError=true olmalı: {result}"
+    payload = mcp.tool_payload(result)
+    assert payload.get("ok") is False, f"hata zarfı: {payload}"
+    err = payload.get("error")
+    assert isinstance(err, dict) and err.get("code") == "NOT_A_FORUM", f"error: {err!r}"
+    assert err.get("retryable") is False, f"NOT_A_FORUM retryable=false olmalı: {err!r}"
+
+
+def test_mcp_tg_precheck_upload_call(mcp, tmp_path):
+    """`tg_precheck_upload` salt okunur grup taraması: RS topic 180 + msg 256 caption → exists=true, msg 256."""
+    local = tmp_path / "mcp_precheck_kucuk.bin"
+    local.write_bytes(b"TGAPI MCP precheck local file\n" * 8)
+    caption = "🎬 Regular Show - S07E14: The Eileen Plan\n🇹🇷 Türkçe Dublaj | 1080p/720p"
+    result = mcp.call_tool(
+        "tg_precheck_upload",
+        {
+            "account": "test",
+            "target": "-1001234567001",
+            "topic": 180,
+            "caption": caption,
+            "file_path": str(local),
+            "scan_limit": 100,
+        },
+    )
+    assert result.get("isError") in (False, None), f"tg_precheck_upload hata döndürdü: {result}"
+    payload = mcp.tool_payload(result)
+    assert payload.get("ok") is True, f"tg_precheck_upload zarfı: {payload}"
+    assert isinstance(payload.get("request_id"), str) and payload["request_id"]
+    data = payload.get("data")
+    assert isinstance(data, dict), f"tg_precheck_upload data: {data!r}"
+    assert data.get("exists") is True, f"msg 256 caption eşleşmesi: {data!r}"
+    matches = data.get("matches")
+    assert isinstance(matches, list) and matches, f"matches: {matches!r}"
+    hits = [m for m in matches if m.get("source") == "telegram" and m.get("message_id") == 256]
+    assert len(hits) == 1, f"telegram msg 256 eşleşmesi yok: {matches!r}"
+    assert "caption" in (hits[0].get("reasons") or []), f"reasons: {hits[0].get('reasons')!r}"
+    assert (hits[0].get("document") or {}).get("size") == 130249653, f"msg 256 document: {hits[0].get('document')!r}"
+    scanned = data.get("scanned") or {}
+    assert isinstance(scanned.get("telegram_messages"), int) and 1 <= scanned["telegram_messages"] <= 100
+    file_info = data.get("file") or {}
+    assert file_info.get("name") == local.name and file_info.get("size") == local.stat().st_size
+    assert isinstance(file_info.get("sha256"), str) and len(file_info["sha256"]) == 64, f"file.sha256: {file_info.get('sha256')!r}"
+    assert data.get("target", {}).get("is_forum") is True and data.get("topic") == 180
+    # Salt okunur: job oluşmaz, me'ye mesaj gitmez.
+    fetched = mcp.call_tool("tg_get_messages", {"account": "test", "chat": "me", "limit": 10})
+    assert fetched.get("isError") in (False, None), f"tg_get_messages: {fetched}"
+    me_items = (mcp.tool_payload(fetched).get("data") or {}).get("items") or []
+    assert not any((m.get("text") or "") == caption for m in me_items), "precheck me'ye mesaj göndermiş olmamalı"
+
+
+def test_mcp_tg_precheck_upload_non_forum_is_error(mcp, tmp_path):
+    """`tg_precheck_upload` `me` + topic → isError=true + `NOT_A_FORUM` (taranmaz)."""
+    local = tmp_path / "mcp_precheck_me.bin"
+    local.write_bytes(b"TGAPI MCP precheck me file\n" * 4)
+    result = mcp.call_tool(
+        "tg_precheck_upload",
+        {"account": "test", "target": "me", "topic": 2, "caption": "x", "file_path": str(local)},
+    )
+    assert result.get("isError") is True, f"non-forum+topic isError=true olmalı: {result}"
+    payload = mcp.tool_payload(result)
+    assert payload.get("ok") is False, f"hata zarfı: {payload}"
+    err = payload.get("error")
+    assert isinstance(err, dict) and err.get("code") == "NOT_A_FORUM", f"error: {err!r}"
+
+
 def test_mcp_tg_get_job_unknown_is_error(mcp):
     """Bilinmeyen job: API 404 NOT_FOUND -> araç isError=true + hata zarfı."""
     result = mcp.call_tool("tg_get_job", {"job_id": "job_qa_yok_000000"})
@@ -318,6 +720,11 @@ def test_mcp_unknown_tool_is_error(mcp):
         ("tg_send_message", {}),
         ("tg_send_message", {"target": "me"}),
         ("tg_get_messages", {}),
+        ("tg_list_topics", {}),
+        ("tg_search", {}),
+        ("tg_precheck_upload", {}),
+        ("tg_precheck_upload", {"file_path": "/tmp/qa_mcp_eksik_target.bin"}),
+        ("tg_download", {}),
     ],
 )
 def test_mcp_missing_required_params_is_error(mcp, tool, arguments):

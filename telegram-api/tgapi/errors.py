@@ -26,6 +26,14 @@ ERROR_SPECS: dict[str, tuple[int, bool]] = {
     "JOB_NOT_CANCELABLE": (409, False),
     "JOB_NOT_RETRYABLE": (409, False),
     "TARGET_INVALID": (400, False),
+    "NOT_A_FORUM": (400, False),
+    "TOPIC_NOT_FOUND": (404, False),
+    "MESSAGE_NOT_FOUND": (404, False),
+    "DUPLICATE_UPLOAD": (409, False),
+    "NO_MEDIA": (400, False),
+    "LINK_INVALID": (400, False),
+    "DEST_INVALID": (400, False),
+    "DOWNLOAD_FAILED": (502, True),
     "VIDEO_METADATA_FAILED": (400, False),
     "FLOOD_WAIT": (429, True),
     "UPLOAD_FAILED": (502, True),
@@ -34,8 +42,8 @@ ERROR_SPECS: dict[str, tuple[int, bool]] = {
 }
 
 TERMINAL_STATUSES = ("done", "failed", "canceled")
-ACTIVE_STATUSES = ("running", "uploading", "sending")
-ALL_STATUSES = ("queued", "running", "uploading", "sending", "done", "failed", "canceled")
+ACTIVE_STATUSES = ("running", "uploading", "sending", "downloading")
+ALL_STATUSES = ("queued", "running", "uploading", "sending", "downloading", "done", "failed", "canceled")
 
 CANCELED_ERROR: dict[str, Any] = {
     "code": "CANCELED",

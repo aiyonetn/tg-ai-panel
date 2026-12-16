@@ -74,3 +74,70 @@ def validate_file_path(raw: str, allowed_roots: Iterable[Path]) -> Path:
 def validate_thumbnail_path(raw: str, allowed_roots: Iterable[Path]) -> Path:
     """Açıkça verilen kapak (thumbnail) dosyasının yolunu doğrular."""
     return resolve_allowed_path(raw, allowed_roots, field="thumbnail", require_exists=True)
+
+
+def validate_dest_dir(
+    raw: str,
+    allowed_roots: Iterable[Path],
+    *,
+    create: bool = True,
+) -> Path:
+    """İndirme hedef dizinini doğrular ve (gerekiyorsa) oluşturur (§15).
+
+    - boş/göreli → 422 `VALIDATION_ERROR`; izinli kök dışı → 403 `PATH_NOT_ALLOWED`;
+    - mevcut ama dosya → 400 `DEST_INVALID`; oluşturulamazsa → 400 `DEST_INVALID`.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        raise ApiError("VALIDATION_ERROR", "dest_dir boş olamaz; mutlak bir yol olmalı.", 422, details={"field": "dest_dir"})
+    candidate = Path(raw.strip())
+    if not candidate.is_absolute():
+        raise ApiError(
+            "VALIDATION_ERROR",
+            f"dest_dir mutlak bir yol olmalı (göreli yollar kabul edilmez): {raw!r}",
+            422,
+            details={"field": "dest_dir"},
+        )
+    roots = [Path(r) for r in allowed_roots]
+    try:
+        resolved = candidate.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ApiError("DEST_INVALID", f"dest_dir çözümlenemedi: {exc}", 400, details={"field": "dest_dir"}) from exc
+    if not is_within_roots(resolved, roots):
+        raise ApiError(
+            "PATH_NOT_ALLOWED",
+            f"dest_dir izinli kök dizinlerin dışında: {resolved}",
+            403,
+            details={"allowed_roots": [str(r) for r in roots]},
+        )
+    if resolved.exists():
+        if not resolved.is_dir():
+            raise ApiError(
+                "DEST_INVALID",
+                f"dest_dir bir dizin değil (mevcut dosya): {resolved}",
+                400,
+                details={"dest_dir": str(resolved)},
+            )
+    elif create:
+        try:
+            resolved.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ApiError(
+                "DEST_INVALID",
+                f"dest_dir oluşturulamadı: {resolved}: {exc}",
+                400,
+                details={"dest_dir": str(resolved)},
+            ) from exc
+        try:
+            resolved = resolved.resolve()
+        except (OSError, RuntimeError):
+            pass
+        if not is_within_roots(resolved, roots):
+            raise ApiError(
+                "PATH_NOT_ALLOWED",
+                f"dest_dir çözümlenince izinli köklerin dışına çıkıyor: {resolved}",
+                403,
+                details={"allowed_roots": [str(r) for r in roots]},
+            )
+        if not resolved.is_dir():
+            raise ApiError("DEST_INVALID", f"dest_dir bir dizin değil: {resolved}", 400, details={"dest_dir": str(resolved)})
+    return resolved
