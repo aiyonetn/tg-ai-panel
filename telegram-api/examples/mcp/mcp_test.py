@@ -6,7 +6,7 @@ istemcisi gibi konuşur:
 
     1. initialize            → protocolVersion istemcininki yankılanıyor mu?
     2. notifications/initialized + ping → bildirime yanıt gelmiyor mu?
-    3. tools/list            → 14 araç ve geçerli JSON Schema var mı?
+    3. tools/list            → 46 araç ve geçerli JSON Schema var mı?
     4. tools/call tg_health  → isError=false, içerik JSON'unda status == "ok" mu?
     5. tools/call tg_list_topics + tg_get_messages(topic=...) → salt okunur
        topic okuma: isError=false, items listesi (forum grubu -1003930719892)
@@ -22,6 +22,9 @@ istemcisi gibi konuşur:
     5f. tg_send_album yalnızca ŞEMA + istemci doğrulaması (gerçek albüm
         gönderimi YAPILMAZ; items yok/boş/11+, öğede file_path yok/boş, target
         yok/boş → VALIDATION_ERROR, HTTP'ye gitmez)
+    5g. yeni araçlar (hesap/mesaj/forward/chat admin/job/webhook) yalnızca
+        ŞEMA + istemci doğrulaması (eksik/geçersiz argüman → VALIDATION_ERROR,
+        HTTP çağrısı yok)
     6. tools/call bilinmeyen araç / eksik argüman / tg_list_topics(chat=me)
        → isError=true + açıklayıcı hata zarfı (NOT_A_FORUM)
     7. ikinci süreç: protocolVersion'sız initialize → "2024-11-05" dönüyor mu?
@@ -69,6 +72,38 @@ EXPECTED_TOOLS = [
     "tg_download",
     "tg_forward",
     "tg_send_album",
+    "tg_get_account",
+    "tg_add_account",
+    "tg_remove_account",
+    "tg_account_status",
+    "tg_login_send_code",
+    "tg_login_verify",
+    "tg_login_qr_start",
+    "tg_login_qr_status",
+    "tg_logout",
+    "tg_edit_message",
+    "tg_delete_message",
+    "tg_react_message",
+    "tg_bulk_forward",
+    "tg_get_chat",
+    "tg_join_chat",
+    "tg_leave_chat",
+    "tg_list_participants",
+    "tg_create_invite",
+    "tg_create_topic",
+    "tg_get_topic",
+    "tg_update_topic",
+    "tg_pin_message",
+    "tg_list_jobs",
+    "tg_cancel_job",
+    "tg_retry_job",
+    "tg_job_events",
+    "tg_list_webhooks",
+    "tg_create_webhook",
+    "tg_get_webhook",
+    "tg_update_webhook",
+    "tg_test_webhook",
+    "tg_list_webhook_deliveries",
 ]
 
 
@@ -286,7 +321,7 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
         listed = server.request(3, "tools/list")
         tools = (listed.get("result") or {}).get("tools")
         checker.check(
-            "tools/list 14 araç döndürdü",
+            "tools/list 46 araç döndürdü",
             isinstance(tools, list) and len(tools) == len(EXPECTED_TOOLS),
             f"araç sayısı: {len(tools) if isinstance(tools, list) else tools!r}",
         )
@@ -894,6 +929,51 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
             and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
             f"isError={is_error}, payload={str(payload)[:300]}",
         )
+
+        checker.section(
+            "4h) yeni araçlar — yalnızca şema/istemci doğrulaması (HTTP çağrısı YOK)"
+        )
+        new_validation_cases = [
+            (70, "tg_get_account", {}, "tg_get_account(account yok)"),
+            (71, "tg_edit_message", {"target": "me", "message_id": 1}, "tg_edit_message(text yok)"),
+            (
+                72,
+                "tg_bulk_forward",
+                {"target": "me", "messages": []},
+                "tg_bulk_forward(messages boş)",
+            ),
+            (
+                73,
+                "tg_bulk_forward",
+                {
+                    "target": "me",
+                    "messages": [{"message_link": "https://t.me/c/1/2", "chat": "me"}],
+                },
+                "tg_bulk_forward(iki kaynak)",
+            ),
+            (
+                74,
+                "tg_update_topic",
+                {"chat": "me", "topic_id": 1, "account": "test"},
+                "tg_update_topic(title/closed yok)",
+            ),
+            (
+                75,
+                "tg_create_webhook",
+                {"url": "http://127.0.0.1:9/hook", "events": ["bad.event"]},
+                "tg_create_webhook(geçersiz events)",
+            ),
+        ]
+        for msg_id, tool_name, tool_args, label in new_validation_cases:
+            is_error, payload = server.call_tool(msg_id, tool_name, tool_args)
+            checker.check(
+                f"{label} → isError=true + VALIDATION_ERROR",
+                is_error is True
+                and isinstance(payload, dict)
+                and payload.get("ok") is False
+                and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+                f"isError={is_error}, payload={str(payload)[:300]}",
+            )
 
         checker.section("5) hata yolları (isError=true)")
         is_error, payload = server.call_tool(5, "tg_olmayan_arac", {})

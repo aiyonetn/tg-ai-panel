@@ -26,6 +26,24 @@ def tool_list_accounts(client: TGAPIClient, args: Mapping[str, Any]) -> Any:
     return client.accounts()
 
 
+def tool_get_account(client: TGAPIClient, args: Mapping[str, Any]) -> Any:
+    account = require_str(args, "account")
+    return client.account(account)
+
+
+def tool_get_chat(client: TGAPIClient, args: Mapping[str, Any]) -> Any:
+    chat = require_str(args, "chat")
+    account = opt_str(args, "account")
+    return client.chat(chat, account=account)
+
+
+def tool_get_topic(client: TGAPIClient, args: Mapping[str, Any]) -> Any:
+    chat = require_str(args, "chat")
+    topic_id = get_int(args, "topic_id", required=True, minimum=1)
+    account = opt_str(args, "account")
+    return client.topic(chat, int(topic_id), account=account)
+
+
 def tool_list_chats(client: TGAPIClient, args: Mapping[str, Any]) -> Any:
     account = opt_str(args, "account")
     limit = get_int(args, "limit", minimum=1, maximum=MAX_LIMIT)

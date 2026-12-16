@@ -1,7 +1,7 @@
 """MCP stdio sunucusu testleri: `python -m clients.tgapi_mcp` alt süreç olarak (CONTRACT §6 + §10.5 + §11–§19).
 
-Kapsam: initialize → notifications/initialized → ping → tools/list (**14 araç**:
-`tg_search`, `tg_precheck_upload`, `tg_download`, `tg_forward`, `tg_send_album` dahil) → tg_health /
+Kapsam: initialize → notifications/initialized → ping → tools/list (**46 araç**:
+mevcut 14 + hesap/mesaj/forward/chat admin/job/webhook araçları) → tg_health /
 tg_list_accounts / tg_get_messages (salt okunur) → tg_get_messages `topic`
 filtresi → tg_list_topics (forum listesi, `q`, forum olmayan sohbette hata) →
 tg_search (global `Regular Show`, chat+topic `Eileen` → msg 256; boş `q` hata) →
@@ -59,6 +59,38 @@ EXPECTED_TOOLS = [
     "tg_download",
     "tg_forward",
     "tg_send_album",
+    "tg_get_account",
+    "tg_add_account",
+    "tg_remove_account",
+    "tg_account_status",
+    "tg_login_send_code",
+    "tg_login_verify",
+    "tg_login_qr_start",
+    "tg_login_qr_status",
+    "tg_logout",
+    "tg_edit_message",
+    "tg_delete_message",
+    "tg_react_message",
+    "tg_bulk_forward",
+    "tg_get_chat",
+    "tg_join_chat",
+    "tg_leave_chat",
+    "tg_list_participants",
+    "tg_create_invite",
+    "tg_create_topic",
+    "tg_get_topic",
+    "tg_update_topic",
+    "tg_pin_message",
+    "tg_list_jobs",
+    "tg_cancel_job",
+    "tg_retry_job",
+    "tg_job_events",
+    "tg_list_webhooks",
+    "tg_create_webhook",
+    "tg_get_webhook",
+    "tg_update_webhook",
+    "tg_test_webhook",
+    "tg_list_webhook_deliveries",
 ]
 
 
@@ -229,17 +261,17 @@ def test_mcp_ping(mcp):
     assert isinstance(resp.get("result"), dict), f"ping result: {resp}"
 
 
-def test_mcp_tools_list_has_fourteen_tools_with_schemas(mcp):
-    """CONTRACT §10.5 + §17 + §18 + §19: `tools/list` 14 araç döner (`tg_forward`, `tg_send_album` dahil)."""
+def test_mcp_tools_list_has_46_tools_with_schemas(mcp):
+    """CONTRACT: `tools/list` 46 araç döner (mevcut 14 + yeni 32; benzersiz adlar + şemalar)."""
     resp = mcp.request("tools/list")
     assert "error" not in resp, f"tools/list hatası: {resp}"
     result = resp["result"]
     tools = result.get("tools")
     assert isinstance(tools, list), f"tools list değil: {result}"
     names = [t.get("name") for t in tools]
-    assert len(tools) == 14, f"14 araç beklendi, gelen {len(tools)}: {names}"
+    assert len(tools) == 46, f"46 araç beklendi, gelen {len(tools)}: {names}"
     assert names == EXPECTED_TOOLS or sorted(names) == sorted(EXPECTED_TOOLS), f"araç adları: {names}"
-    assert len(set(names)) == 14, f"araç adları benzersiz değil: {names}"
+    assert len(set(names)) == 46, f"araç adları benzersiz değil: {names}"
     by_name = {t["name"]: t for t in tools}
     for name, tool in by_name.items():
         assert isinstance(tool.get("description"), str) and tool["description"], f"{name}: açıklama yok"
@@ -839,6 +871,36 @@ def test_mcp_unknown_tool_is_error(mcp):
         ("tg_download", {}),
         ("tg_forward", {}),
         ("tg_send_album", {}),
+        ("tg_get_account", {}),
+        ("tg_add_account", {}),
+        ("tg_remove_account", {}),
+        ("tg_account_status", {}),
+        ("tg_login_send_code", {}),
+        ("tg_login_verify", {}),
+        ("tg_login_qr_start", {}),
+        ("tg_login_qr_status", {}),
+        ("tg_logout", {}),
+        ("tg_edit_message", {}),
+        ("tg_delete_message", {}),
+        ("tg_react_message", {}),
+        ("tg_bulk_forward", {}),
+        ("tg_get_chat", {}),
+        ("tg_join_chat", {}),
+        ("tg_leave_chat", {}),
+        ("tg_list_participants", {}),
+        ("tg_create_invite", {}),
+        ("tg_create_topic", {}),
+        ("tg_get_topic", {}),
+        ("tg_update_topic", {}),
+        ("tg_pin_message", {}),
+        ("tg_cancel_job", {}),
+        ("tg_retry_job", {}),
+        ("tg_job_events", {}),
+        ("tg_create_webhook", {}),
+        ("tg_get_webhook", {}),
+        ("tg_update_webhook", {}),
+        ("tg_test_webhook", {}),
+        ("tg_list_webhook_deliveries", {}),
     ],
 )
 def test_mcp_missing_required_params_is_error(mcp, tool, arguments):

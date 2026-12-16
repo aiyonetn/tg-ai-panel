@@ -10,6 +10,8 @@ MAX_WAIT_SECONDS = 3600.0
 MAX_LIMIT = 100
 #: `tg_send_album` içindeki en fazla öğe sayısı (Telegram medya grubu sınırı).
 MAX_ALBUM_ITEMS = 10
+#: `tg_bulk_forward` içindeki en fazla forward öğesi.
+MAX_BULK_FORWARD_ITEMS = 50
 
 HINTS: Dict[str, str] = {
     "UNAUTHORIZED": (
@@ -128,6 +130,24 @@ HINTS: Dict[str, str] = {
     "UNKNOWN_TOOL": "Geçerli araçları `tools/list` ile listeleyin.",
     "INVALID_ARGUMENTS": "Araç girdisini `tools/list` şemasına uygun gönderin.",
     "INTERNAL": "Sunucu tarafında beklenmeyen hata; `tg_health` ve sunucu loglarına bakın.",
+    "NOT_FOUND": (
+        "İstenen kayıt bulunamadı (job_id, webhook_id veya benzeri kimliği "
+        "liste araçlarıyla doğrulayın)."
+    ),
+    "ACCOUNT_EXISTS": "Bu hesap ID'si zaten tanımlı; farklı bir `id` seçin veya mevcut hesabı kullanın.",
+    "ACCOUNT_DEFAULT": "Varsayılan hesap kaldırılamaz; önce başka bir hesabı varsayılan yapın.",
+    "CHAT_NOT_FOUND": "Sohbet bulunamadı; ID/kullanıcıadını tg_get_chat veya tg_list_chats ile doğrulayın.",
+    "CHAT_WRITE_FORBIDDEN": "Hesabın bu sohbette yazma/işlem izni yok.",
+    "JOB_NOT_CANCELABLE": "İş bu durumda iptal edilemez (terminal olmuş olabilir); tg_get_job ile durumu kontrol edin.",
+    "JOB_NOT_RETRYABLE": "Yalnızca failed/canceled işler yeniden denenebilir; tg_get_job ile durumu kontrol edin.",
+    "LOGIN_FAILED": "Login doğrulaması başarısız; kodu/telefonu ve tg_account_status çıktısını kontrol edin.",
+    "PASSWORD_REQUIRED": "Hesapta 2FA etkin; tg_login_verify çağrısına `password` ekleyin.",
+    "SESSION_LOCKED": "Hesap oturumu başka bir işlemde kilitli; bir süre sonra tg_account_status ile tekrar kontrol edin.",
+    "MESSAGE_ACTION_FAILED": "Mesaj eylem RPC'si başarısız; hedef/mesaj ID'sini ve yazma iznini kontrol edin.",
+    "MESSAGE_ID_INVALID": "`message_id` 1..2147483647 aralığında olmalıdır.",
+    "ACCOUNT_BUSY": "Hesap şu anda başka bir işlemde meşgul; kısa bir süre sonra yeniden deneyin.",
+    "RATE_LIMITED": "İstek hızı sınırı aşıldı; bir süre bekleyip daha sonra yeniden deneyin.",
+    "FORBIDDEN": "Bu işlem için yetkiniz yok; hesabın sohbet/servis üzerindeki izinlerini kontrol edin.",
 }
 
 
