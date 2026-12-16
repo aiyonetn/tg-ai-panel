@@ -49,6 +49,7 @@ AI ajanlarının ve insanların Telegram hesabıyla **yüksek hızlı dosya yük
 ### Hızlı başlangıç
 
 ```bash
+bash install.sh                   # venv + bağımlılıklar + .env (yoksa) + data/ dizinleri
 cd telegram-api
 bash run.sh                       # http://127.0.0.1:8099  (/docs, /openapi.json)
 # API anahtarı: telegram-api/.env içindeki TGAPI_API_KEY
@@ -56,6 +57,8 @@ bash run.sh                       # http://127.0.0.1:8099  (/docs, /openapi.json
 .venv/bin/python -m clients.tgapi_client topics --chat -1003930719892 --limit 3
 .venv/bin/python -m clients.tgapi_client search --q "Eileen" --chat -1003930719892 --topic 180
 ```
+
+`bash install.sh` yalnızca eksik parçaları kurar; önizleme için `bash install.sh --dry-run`, seçenekler için `--help`. `telegram-api/.env` yoksa taşınabilir değerlerle `.env.example`'dan kopyalanır (`chmod 600`) ve düzenlenecek alanlar (`TGAPI_API_KEY` vb.) yazdırılır; `TG_API_ID`/`TG_API_HASH` `.env` alanı değildir, `TGAPI_ENV_FILE` yolundaki dosyadan (varsayılan `~/telegram-user/.env`) veya gerçek ortam değişkenlerinden okunur. `telegram-api/config/accounts.json` oluşturulmaz — `config/accounts.example.json` örneğine göre gerçek session yollarıyla siz oluşturun. Kök `Makefile` hedefleri: `make install`, `make run`, `make unit`, `make snapshot`.
 
 **Stremio tetikleme (webhook):** `POST /v1/webhooks` ile alıcı URL'ni `events:["job.done"]` + `secret` ile kaydet; iş bitince `X-TGAI-Signature: sha256=<HMAC(secret, raw body)>` başlıklı POST gider (gövde `{event, delivery_id, created_at, job}`; job içinde `result.document`, `verification`, `file_sha256`). `examples/webhook/webhook_receiver.py` yerel alıcı + HMAC doğrulama + Stremio örneği içerir; ayrıntı ve curl örnekleri `telegram-api/README.md` "Olaylar: Webhook & SSE" bölümünde.
 
