@@ -1,37 +1,26 @@
-"""Araç girdi şemaları (JSON Schema) — 14 MCP aracı."""
+"""Araç girdi şemaları (JSON Schema) — 46 MCP aracı.
+
+Mevcut 14 araç şeması bu modülde korunur; yeni kategoriler ayrı modüllerde
+(`schemas_accounts`, `schemas_messages`, `schemas_chats`, `schemas_jobs`,
+`schemas_webhooks`) tanımlanıp burada birleştirilir.
+"""
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from ..hints import MAX_LIMIT, MAX_WAIT_SECONDS
+from .schema_common import (
+    ACCOUNT_PROP as _ACCOUNT_PROP,
+    WAIT_SECONDS_PROP as _WAIT_SECONDS_PROP,
+    schema as _schema,
+)
+from .schemas_accounts import ACCOUNT_TOOLS
+from .schemas_chats import CHAT_TOOLS
+from .schemas_jobs import JOB_TOOLS
+from .schemas_messages import MESSAGE_TOOLS
+from .schemas_webhooks import WEBHOOK_TOOLS
 
-
-def _schema(properties: Dict[str, Any], required: Optional[List[str]] = None) -> Dict[str, Any]:
-    schema: Dict[str, Any] = {
-        "type": "object",
-        "properties": properties,
-        "additionalProperties": False,
-    }
-    if required:
-        schema["required"] = list(required)
-    return schema
-
-
-_ACCOUNT_PROP = {
-    "type": "string",
-    "description": "Hesap ID'si (örn. 'test'). Verilmezse sunucunun varsayılan hesabı kullanılır.",
-}
-_WAIT_SECONDS_PROP = {
-    "type": "number",
-    "minimum": 0,
-    "maximum": MAX_WAIT_SECONDS,
-    "description": (
-        "0'dan büyükse iş terminal (done/failed/canceled) olana kadar en fazla "
-        "bu kadar saniye beklenir ve sonuç {'job': ..., 'timed_out': bool} olur; "
-        "0 veya yoksa yalnızca job oluşturulur ve hemen döner."
-    ),
-}
 
 TOOLS: List[Dict[str, Any]] = [
     {
@@ -784,3 +773,9 @@ TOOLS: List[Dict[str, Any]] = [
         ),
     },
 ]
+
+TOOLS.extend(ACCOUNT_TOOLS)
+TOOLS.extend(MESSAGE_TOOLS)
+TOOLS.extend(CHAT_TOOLS)
+TOOLS.extend(JOB_TOOLS)
+TOOLS.extend(WEBHOOK_TOOLS)
