@@ -52,6 +52,8 @@ EXPECTED_PATHS = [
     "/v1/jobs/{job_id}/retry",
     "/v1/chats",
     "/v1/chats/{chat}",
+    "/v1/forward",
+    "/v1/albums",
 ]
 
 
@@ -95,6 +97,7 @@ class Smoke:
         self.tmp_files: list[Path] = []
         self.created_jobs: list[str] = []
         self.real_message_ids: list[int] = []
+        self.last_message_id: int | None = None
         self.t0 = time.time()
 
     # ------------------------------------------------------------------ raporlama
@@ -272,7 +275,7 @@ class Smoke:
         empty = self.make_file("empty.bin", content=b"")
         cases: list[tuple[str, dict[str, Any], str, int]] = [
             ("path traversal (/etc/passwd)", {"file_path": "/etc/passwd", "dry_run": True}, "PATH_NOT_ALLOWED", 403),
-            ("path traversal (/home/../etc/passwd)", {"file_path": "/home/kullanici/../../etc/passwd", "dry_run": True}, "PATH_NOT_ALLOWED", 403),
+            ("path traversal (/home/../etc/passwd)", {"file_path": "/home/claudecodexsever/../../etc/passwd", "dry_run": True}, "PATH_NOT_ALLOWED", 403),
             ("göreli yol", {"file_path": "../etc/passwd", "dry_run": True}, "VALIDATION_ERROR", 422),
             ("olmayan dosya", {"file_path": f"/tmp/tgapi_smoke_{self.token}_yok.bin", "dry_run": True}, "FILE_NOT_FOUND", 400),
             ("dizin", {"file_path": "/tmp", "dry_run": True}, "VALIDATION_ERROR", 422),
@@ -435,6 +438,7 @@ class Smoke:
         self.check("send_message result.message_id", isinstance(message_id, int) and message_id > 0, str(message_id))
         self.check("send_message result alanları", all(k in result for k in ("message_id", "chat_id", "topic", "date", "reply_to")), str(sorted(result)))
         if isinstance(message_id, int):
+            self.last_message_id = message_id
             self.real_message_ids.append(message_id)
             r = self.get("/v1/messages", params={"chat": REAL_TARGET, "limit": 10})
             payload = self.assert_envelope(r, "GET /v1/messages?chat=me (metin)")
@@ -450,6 +454,256 @@ class Smoke:
                 media = found.get("media")
                 self.check("metin mesajında media nesnesi (type=null)", isinstance(media, dict) and media.get("type") is None and media.get("document") is None and media.get("has_photo") is False, str(media))
         print(f"       send_message: message_id={message_id}")
+
+    def test_forward(self) -> None:
+        self.section("7b. forward → me (§18)")
+        source_id = self.last_message_id
+        if not isinstance(source_id, int) or source_id <= 0:
+            self.skip("forward testi", "kaynak mesaj (send_message) oluşmadı")
+            return
+        body = {
+            "account": self.account,
+            "chat": REAL_TARGET,
+            "message_id": source_id,
+            "target": REAL_TARGET,
+            "hide_author": False,
+            "drop_media_captions": False,
+            "idempotency_key": f"smoke-fwd-{self.token}",
+        }
+        r = self.post("/v1/forward", json_body=body)
+        payload = self.assert_envelope(r, "POST /v1/forward")
+        self.check("POST /v1/forward HTTP 202", r.status_code == 202, f"HTTP {r.status_code}")
+        if not payload or r.status_code not in (200, 202):
+            return
+        job_id = payload["data"]["id"]
+        self.created_jobs.append(job_id)
+        self.check(
+            "forward job kind=forward, status=queued",
+            payload["data"]["kind"] == "forward" and payload["data"]["status"] == "queued",
+            f"kind={payload['data']['kind']} status={payload['data']['status']}",
+        )
+        r = self.post("/v1/forward", json_body=body)
+        payload = self.assert_envelope(r, "POST /v1/forward (replay)")
+        self.check(
+            "forward idempotent replay 200 + X-Idempotent-Replay",
+            r.status_code == 200 and r.headers.get("X-Idempotent-Replay") == "true" and payload is not None and payload["data"]["id"] == job_id,
+            f"HTTP {r.status_code}",
+        )
+        r = self.post("/v1/forward", json_body=dict(body, hide_author=True))
+        self.error_code(r, "POST /v1/forward (idempotency çakışması)", "IDEMPOTENCY_CONFLICT")
+        self.check("forward idempotency çakışması HTTP 409", r.status_code == 409, f"HTTP {r.status_code}")
+        waited = self.wait_job(job_id, 60)
+        job = waited["job"]
+        self.check("forward done", job["status"] == "done", f"status={job['status']} error={job.get('error')}")
+        result = job.get("result") or {}
+        if job["status"] == "done":
+            message_id = result.get("message_id")
+            self.check("forward result.message_id", isinstance(message_id, int) and message_id > 0, str(message_id))
+            self.check(
+                "forward result alanları",
+                all(k in result for k in ("message_id", "chat_id", "topic", "date", "source", "hide_author", "drop_media_captions", "forwarded_from", "verification")),
+                str(sorted(result)),
+            )
+            source = result.get("source") or {}
+            self.check("forward result.source {chat,message_id,message_link,topic}", all(k in source for k in ("chat", "message_id", "message_link", "topic")), str(sorted(source)))
+            verification = result.get("verification") or {}
+            self.check("forward verification {author_hidden,caption_dropped}", {"author_hidden", "caption_dropped"} <= set(verification), str(verification))
+            if isinstance(message_id, int):
+                self.real_message_ids.append(message_id)
+                print(f"       forward: message_id={message_id}, forwarded_from={result.get('forwarded_from')}")
+        r = self.post(
+            "/v1/forward",
+            json_body={"account": self.account, "chat": REAL_TARGET, "message_id": source_id, "target": REAL_TARGET, "drop_media_captions": True},
+        )
+        self.error_code(r, "POST /v1/forward (drop_media_captions hide_author'sız)", "VALIDATION_ERROR")
+        self.check("forward drop_media_captions 422", r.status_code == 422, f"HTTP {r.status_code}")
+        r = self.post(
+            "/v1/forward",
+            json_body={"account": self.account, "chat": REAL_TARGET, "message_id": source_id, "message_link": "https://t.me/c/1/2", "target": REAL_TARGET},
+        )
+        self.error_code(r, "POST /v1/forward (iki kaynak)", "VALIDATION_ERROR")
+        r = self.post("/v1/forward", json_body={"account": self.account, "chat": REAL_TARGET, "message_id": 999999999, "target": REAL_TARGET})
+        payload = self.assert_envelope(r, "POST /v1/forward (kaynak yok)")
+        if payload and r.status_code in (200, 202):
+            missing_id = payload["data"]["id"]
+            self.created_jobs.append(missing_id)
+            waited = self.wait_job(missing_id, 60)
+            job = waited["job"]
+            err = job.get("error") or {}
+            self.check(
+                "forward kaynak yok → failed MESSAGE_NOT_FOUND",
+                job["status"] == "failed" and err.get("code") == "MESSAGE_NOT_FOUND" and err.get("retryable") is False,
+                f"status={job['status']} error={err}",
+            )
+        r = self.get("/v1/jobs", params={"account": self.account, "kind": "forward", "limit": 10})
+        payload = self.assert_envelope(r, "GET /v1/jobs?kind=forward")
+        if payload:
+            items = payload["data"]["items"]
+            self.check(
+                "jobs kind=forward uyumu",
+                all(j["kind"] == "forward" for j in items) and any(j["id"] == job_id for j in items),
+                str([j["id"] for j in items][:5]),
+            )
+
+    def test_album(self) -> None:
+        self.section("7c. album → me (§19)")
+        srt = self.make_file("album.srt", content=b"1\n00:00:00,000 --> 00:00:01,000\nTGAPI smoke album\n")
+        video = self.make_small_video()
+        # Doğrulama/limit hataları (mesaj göndermez).
+        invalid_cases = [
+            ("boş items", {"account": self.account, "target": REAL_TARGET, "items": []}, "VALIDATION_ERROR"),
+            ("11 öğe", {"account": self.account, "target": REAL_TARGET, "items": [{"file_path": str(srt)}] * 11}, "VALIDATION_ERROR"),
+            ("extra alan", {"account": self.account, "target": REAL_TARGET, "foo": 1, "items": [{"file_path": str(srt)}]}, "VALIDATION_ERROR"),
+            ("olmayan dosya", {"account": self.account, "target": REAL_TARGET, "items": [{"file_path": "/tmp/tgapi_smoke_yok_album.bin"}]}, "FILE_NOT_FOUND"),
+            ("as=video + .srt", {"account": self.account, "target": REAL_TARGET, "items": [{"file_path": str(srt), "as": "video"}]}, "VIDEO_METADATA_FAILED"),
+            ("geçersiz hedef", {"account": self.account, "target": "@olmayan_smoke_kullanici_xyz", "items": [{"file_path": str(srt)}]}, "TARGET_INVALID"),
+            ("bilinmeyen hesap", {"account": "yok_album", "target": REAL_TARGET, "items": [{"file_path": str(srt)}]}, "ACCOUNT_UNKNOWN"),
+        ]
+        for label, body, code in invalid_cases:
+            r = self.post("/v1/albums", json_body=body)
+            self.error_code(r, f"POST /v1/albums ({label})", code)
+        # Gerçek albüm (video + .srt; video yoksa yalnız .srt). Tek job, öğe başına caption.
+        items: list[dict[str, Any]] = []
+        expected: list[tuple[str, str]] = []
+        if video is not None:
+            video_caption = f"TGAPI smoke album video {self.token}"
+            items.append(
+                {
+                    "file_path": str(video),
+                    "caption": video_caption,
+                    "as": "auto",
+                    "supports_streaming": True,
+                    "thumbnail": "auto",
+                }
+            )
+            expected.append(("video", video_caption))
+        srt_caption = f"TGAPI smoke album srt {self.token}"
+        items.append(
+            {
+                "file_path": str(srt),
+                "caption": srt_caption,
+                "as": "auto",
+                "supports_streaming": False,
+                "thumbnail": "none",
+            }
+        )
+        expected.append(("document", srt_caption))
+        body = {
+            "account": self.account,
+            "target": REAL_TARGET,
+            "part_size_kb": 512,
+            "concurrency": 8,
+            "idempotency_key": f"smoke-album-{self.token}",
+            "items": items,
+        }
+        r = self.post("/v1/albums", json_body=body)
+        payload = self.assert_envelope(r, "POST /v1/albums")
+        self.check("POST /v1/albums HTTP 202", r.status_code == 202, f"HTTP {r.status_code}")
+        if not payload or r.status_code not in (200, 202):
+            return
+        job_id = payload["data"]["id"]
+        self.created_jobs.append(job_id)
+        self.check(
+            "album job kind=album, status=queued",
+            payload["data"]["kind"] == "album" and payload["data"]["status"] == "queued",
+            f"kind={payload['data']['kind']} status={payload['data']['status']}",
+        )
+        r = self.post("/v1/albums", json_body=body)
+        payload = self.assert_envelope(r, "POST /v1/albums (replay)")
+        self.check(
+            "album idempotent replay 200 + X-Idempotent-Replay",
+            r.status_code == 200 and r.headers.get("X-Idempotent-Replay") == "true" and payload is not None and payload["data"]["id"] == job_id,
+            f"HTTP {r.status_code}",
+        )
+        conflict = json.loads(json.dumps(body))
+        conflict["items"][-1]["caption"] = "farkli caption"
+        r = self.post("/v1/albums", json_body=conflict)
+        self.error_code(r, "POST /v1/albums (idempotency çakışması)", "IDEMPOTENCY_CONFLICT")
+        self.check("album idempotency çakışması HTTP 409", r.status_code == 409, f"HTTP {r.status_code}")
+        waited = self.wait_job(job_id, 60)
+        job = waited["job"]
+        self.check("album done", job["status"] == "done", f"status={job['status']} error={job.get('error')}")
+        result = job.get("result") or {}
+        if job["status"] == "done":
+            message_ids = result.get("message_ids") or []
+            self.check(
+                "album result alanları",
+                all(
+                    k in result
+                    for k in (
+                        "chat_id", "topic", "date", "count", "message_ids", "grouped", "grouped_id",
+                        "reply_to", "reply_to_message_id", "silent", "items", "verification",
+                    )
+                ),
+                str(sorted(result)),
+            )
+            self.check(
+                "album result.count/message_ids == öğe sayısı",
+                result.get("count") == len(items) and len(message_ids) == len(items) and all(isinstance(i, int) for i in message_ids),
+                str(message_ids),
+            )
+            result_items = result.get("items") or []
+            self.check(
+                "album result.items şeması (index/message_id/file_name/size/sha256/document/verification)",
+                len(result_items) == len(items)
+                and all(
+                    all(k in it for k in ("index", "message_id", "file_name", "size", "sha256", "document", "verification"))
+                    for it in result_items
+                ),
+                str([sorted(it) for it in result_items[:1]]),
+            )
+            verification = result.get("verification") or {}
+            self.check(
+                "album result.verification {count, all_size_ok, grouped}",
+                all(k in verification for k in ("count", "all_size_ok", "grouped")) and verification.get("all_size_ok") is True,
+                str(verification),
+            )
+            self.check(
+                "album srt öğesi media_type=document + subtitle=true",
+                all(
+                    it.get("subtitle") is True and it.get("media_type") == "document"
+                    for it in result_items
+                    if str(it.get("file_name", "")).endswith(".srt")
+                ),
+                str([(it.get("file_name"), it.get("subtitle"), it.get("media_type")) for it in result_items]),
+            )
+            if video is not None:
+                self.check(
+                    "album video öğesi media_type=video + DocumentAttributeVideo",
+                    any(
+                        it.get("media_type") == "video" and (it.get("document") or {}).get("has_video_attribute") is True
+                        for it in result_items
+                    ),
+                    str([(it.get("file_name"), it.get("media_type")) for it in result_items]),
+                )
+            for mid in message_ids:
+                if isinstance(mid, int) and mid > 0:
+                    self.real_message_ids.append(mid)
+            r = self.get("/v1/messages", params={"chat": REAL_TARGET, "limit": 10})
+            payload = self.assert_envelope(r, "GET /v1/messages?chat=me (album)")
+            if payload:
+                found = {item.get("id"): item for item in payload["data"]["items"]}
+                problems: list[str] = []
+                for idx, mid in enumerate(message_ids):
+                    item = found.get(mid)
+                    if item is None:
+                        problems.append(f"{mid} listede yok")
+                        continue
+                    want_type, want_caption = expected[idx]
+                    media = item.get("media") or {}
+                    if item.get("text") != want_caption or media.get("type") != want_type:
+                        problems.append(f"{mid}: text={item.get('text')!r} type={media.get('type')!r}")
+                self.check("album mesajları me'de öğe sırasıyla + öğe başına caption", not problems, "; ".join(problems))
+            print(f"       album: message_ids={message_ids} grouped={result.get('grouped')} grouped_id={result.get('grouped_id')}")
+        r = self.get("/v1/jobs", params={"account": self.account, "kind": "album", "limit": 10})
+        payload = self.assert_envelope(r, "GET /v1/jobs?kind=album")
+        if payload:
+            album_jobs = payload["data"]["items"]
+            self.check(
+                "jobs kind=album uyumu",
+                all(j["kind"] == "album" for j in album_jobs) and any(j["id"] == job_id for j in album_jobs),
+                str([j["id"] for j in album_jobs][:5]),
+            )
 
     def test_video(self) -> None:
         self.section("8. Video attribute + kapak (as=video / as=document)")
@@ -621,7 +875,7 @@ class Smoke:
             spec = {}
         paths = set(spec.get("paths", {}))
         missing = [p for p in EXPECTED_PATHS if p not in paths]
-        self.check("openapi tüm 12 yol mevcut", not missing, f"eksik={missing}")
+        self.check(f"openapi tüm {len(EXPECTED_PATHS)} yol mevcut", not missing, f"eksik={missing}")
         schemes = spec.get("components", {}).get("securitySchemes", {})
         self.check("openapi securitySchemes (ApiKeyAuth/BearerAuth)", "ApiKeyAuth" in schemes and "BearerAuth" in schemes, str(sorted(schemes)))
         health_security = spec.get("paths", {}).get("/v1/health", {}).get("get", {}).get("security")
@@ -688,6 +942,8 @@ class Smoke:
                 self.test_dry_run_large(large_mb)
             self.test_real_small_upload()
             self.test_send_message()
+            self.test_forward()
+            self.test_album()
             if skip_video:
                 self.skip("video testi", "--skip-video")
             else:

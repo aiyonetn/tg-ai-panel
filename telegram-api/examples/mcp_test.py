@@ -1,27 +1,33 @@
 #!/usr/bin/env python3
 """TG AI Panel — MCP stdio sunucusu için bağımsız duman testi.
 
-`mcp_server.py`'yi stdio alt süreci olarak başlatır ve gerçek bir MCP
+`python -m clients.tgapi_mcp` stdio alt sürecini başlatır ve gerçek bir MCP
 istemcisi gibi konuşur:
 
     1. initialize            → protocolVersion istemcininki yankılanıyor mu?
     2. notifications/initialized + ping → bildirime yanıt gelmiyor mu?
-    3. tools/list            → 12 araç ve geçerli JSON Schema var mı?
+    3. tools/list            → 14 araç ve geçerli JSON Schema var mı?
     4. tools/call tg_health  → isError=false, içerik JSON'unda status == "ok" mu?
     5. tools/call tg_list_topics + tg_get_messages(topic=...) → salt okunur
-       topic okuma: isError=false, items listesi (forum grubu -1001234567001)
+       topic okuma: isError=false, items listesi (forum grubu -1003930719892)
     5b. tools/call tg_search (global + chat+topic) → salt okunur arama; q boş
         → isError=true + VALIDATION_ERROR
     5c. tools/call tg_precheck_upload (caption eşleşmesi + yanlış caption) →
         salt okunur mükerrer ön kontrol; dosya /tmp'de üretilir ve silinir
     5d. tg_download yalnızca ŞEMA + istemci doğrulaması (gerçek indirme çağrısı
         YAPILMAZ; kaynak yok / iki kaynak → VALIDATION_ERROR, HTTP'ye gitmez)
+    5e. tg_forward yalnızca ŞEMA + istemci doğrulaması (gerçek iletme çağrısı
+        YAPILMAZ; target yok / kaynak yok / iki kaynak / hide_author'sız
+        drop_media_captions → VALIDATION_ERROR, HTTP'ye gitmez)
+    5f. tg_send_album yalnızca ŞEMA + istemci doğrulaması (gerçek albüm
+        gönderimi YAPILMAZ; items yok/boş/11+, öğede file_path yok/boş, target
+        yok/boş → VALIDATION_ERROR, HTTP'ye gitmez)
     6. tools/call bilinmeyen araç / eksik argüman / tg_list_topics(chat=me)
        → isError=true + açıklayıcı hata zarfı (NOT_A_FORUM)
     7. ikinci süreç: protocolVersion'sız initialize → "2024-11-05" dönüyor mu?
 
 Yalnızca standart kütüphane kullanır. Sunucu ayakta olmalıdır; topic/arama/
-precheck çağrıları için API anahtarı gerekir (mcp_server.py ortamdan veya
+precheck çağrıları için API anahtarı gerekir (sunucu ortamdan veya
 `telegram-api/.env` dosyasından okur). Yalnızca salt okunur çağrılar yapar:
 gerçek mesaj göndermez, indirme/upload/send çağrısı yapmaz, silmez; testlerde
 yalnızca `test` hesabı kullanılır ve gruplara mesaj gönderilmez.
@@ -46,7 +52,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
-MCP_SERVER = PROJECT_DIR / "mcp_server.py"
+MCP_SERVER = PROJECT_DIR / "clients" / "tgapi_mcp" / "__main__.py"
 
 EXPECTED_TOOLS = [
     "tg_health",
@@ -61,19 +67,24 @@ EXPECTED_TOOLS = [
     "tg_search",
     "tg_precheck_upload",
     "tg_download",
+    "tg_forward",
+    "tg_send_album",
 ]
 
 
 class McpProcess:
-    """`mcp_server.py` alt sürecini yöneten küçük stdio JSON-RPC istemcisi."""
+    """`python -m clients.tgapi_mcp` alt sürecini yöneten küçük stdio JSON-RPC istemcisi."""
 
     def __init__(self, timeout: float = 20.0, url: Optional[str] = None) -> None:
         self.timeout = timeout
-        command = [sys.executable, str(MCP_SERVER)]
+        command = [sys.executable, "-m", "clients.tgapi_mcp"]
         if url:
             command += ["--url", url]
         env = os.environ.copy()
-        env.setdefault("PYTHONUNBUFFERED", "1")
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONPATH"] = os.pathsep.join(
+            filter(None, [str(PROJECT_DIR), env.get("PYTHONPATH")])
+        )
         # Alt sürecin stderr'i ayrı tutulur; stdout yalnızca JSON-RPC içindir.
         self.proc = subprocess.Popen(
             command,
@@ -275,7 +286,7 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
         listed = server.request(3, "tools/list")
         tools = (listed.get("result") or {}).get("tools")
         checker.check(
-            "tools/list 12 araç döndürdü",
+            "tools/list 14 araç döndürdü",
             isinstance(tools, list) and len(tools) == len(EXPECTED_TOOLS),
             f"araç sayısı: {len(tools) if isinstance(tools, list) else tools!r}",
         )
@@ -352,6 +363,68 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
             and all(key in download_props for key in ("dest_dir", "message_link", "chat", "message_id", "filename", "account", "wait_seconds")),
             f"required={download_schema.get('required')}, properties={sorted(download_props)}",
         )
+        forward_tool = next((t for t in tools or [] if t.get("name") == "tg_forward"), {})
+        forward_schema = forward_tool.get("inputSchema") or {}
+        forward_props = forward_schema.get("properties") or {}
+        checker.check(
+            "tg_forward: target zorunlu; message_link/chat/message_id/topic/hide_author/drop_media_captions/account/idempotency_key/wait_seconds şemada",
+            "target" in (forward_schema.get("required") or [])
+            and all(
+                key in forward_props
+                for key in (
+                    "message_link", "chat", "message_id", "target", "topic",
+                    "hide_author", "drop_media_captions", "account",
+                    "idempotency_key", "wait_seconds",
+                )
+            )
+            and forward_props.get("topic", {}).get("type") == "integer"
+            and forward_props.get("hide_author", {}).get("type") == "boolean"
+            and forward_props.get("drop_media_captions", {}).get("type") == "boolean",
+            f"required={forward_schema.get('required')}, properties={sorted(forward_props)}",
+        )
+        album_tool = next((t for t in tools or [] if t.get("name") == "tg_send_album"), {})
+        album_schema = album_tool.get("inputSchema") or {}
+        album_props = album_schema.get("properties") or {}
+        album_items_spec = album_props.get("items") if isinstance(album_props.get("items"), dict) else {}
+        album_item_schema = (
+            album_items_spec.get("items")
+            if isinstance(album_items_spec.get("items"), dict)
+            else {}
+        )
+        album_item_props = album_item_schema.get("properties") or {}
+        album_item_required = album_item_schema.get("required") or []
+        checker.check(
+            "tg_send_album: items+target zorunlu; items dizi 1..10; öğe file_path zorunlu + caption/parse_mode/as/supports_streaming/thumbnail; topic/reply_to_message_id/silent/part_size_kb/concurrency/account/idempotency_key/wait_seconds şemada",
+            {"items", "target"}.issubset(set(album_schema.get("required") or []))
+            and album_items_spec.get("type") == "array"
+            and album_items_spec.get("minItems") == 1
+            and album_items_spec.get("maxItems") == 10
+            and "file_path" in album_item_required
+            and all(
+                key in album_item_props
+                for key in (
+                    "file_path", "caption", "parse_mode", "as",
+                    "supports_streaming", "thumbnail",
+                )
+            )
+            and all(
+                key in album_props
+                for key in (
+                    "items", "target", "topic", "reply_to_message_id", "silent",
+                    "part_size_kb", "concurrency", "account", "idempotency_key",
+                    "wait_seconds",
+                )
+            )
+            and album_props.get("topic", {}).get("type") == "integer"
+            and album_props.get("reply_to_message_id", {}).get("type") == "integer"
+            and album_props.get("silent", {}).get("type") == "boolean"
+            and album_props.get("part_size_kb", {}).get("enum") == [128, 256, 512]
+            and album_props.get("concurrency", {}).get("minimum") == 1
+            and album_props.get("concurrency", {}).get("maximum") == 32
+            and album_props.get("wait_seconds", {}).get("type") == "number",
+            f"required={album_schema.get('required')}, properties={sorted(album_props)}, "
+            f"item_required={album_item_required}, item_properties={sorted(album_item_props)}",
+        )
         topics_tool = next((t for t in tools or [] if t.get("name") == "tg_list_topics"), {})
         topics_schema = topics_tool.get("inputSchema") or {}
         topics_props = topics_schema.get("properties") or {}
@@ -400,7 +473,7 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
 
         checker.section("4b) topic okuma — salt okunur (tg_list_topics + tg_get_messages topic)")
         is_error, payload = server.call_tool(
-            41, "tg_list_topics", {"chat": "-1001234567001", "limit": 3}
+            41, "tg_list_topics", {"chat": "-1003930719892", "limit": 3}
         )
         checker.check(
             "tg_list_topics: isError=false + ok=true",
@@ -417,7 +490,7 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
             isinstance(topic_items, list)
             and len(topic_items) <= 3
             and isinstance(topic_chat, dict)
-            and str(topic_chat.get("id")) == "-1001234567001"
+            and str(topic_chat.get("id")) == "-1003930719892"
             and topic_chat.get("is_forum") is True,
             f"chat={topic_chat!r}, items={str(topic_items)[:300]}",
         )
@@ -442,7 +515,7 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
         is_error, payload = server.call_tool(
             42,
             "tg_get_messages",
-            {"chat": "-1001234567001", "topic": 154, "limit": 3},
+            {"chat": "-1003930719892", "topic": 154, "limit": 3},
         )
         checker.check(
             "tg_get_messages(topic=154): isError=false + ok=true",
@@ -508,7 +581,7 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
 
         is_error, payload = server.call_tool(
             44, "tg_search",
-            {"q": "Eileen", "chat": "-1001234567001", "topic": 180, "limit": 5},
+            {"q": "Eileen", "chat": "-1003930719892", "topic": 180, "limit": 5},
         )
         forum_items = ((payload.get("data") or {}) if isinstance(payload, dict) else {}).get("items") or []
         forum_scope = ((payload.get("data") or {}) if isinstance(payload, dict) else {}).get("scope") or {}
@@ -517,12 +590,12 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
             for item in forum_items if isinstance(item, dict)
         ]
         checker.check(
-            "tg_search(chat+topic): isError=false; scope.chat.id=-1001234567001, topic=180; msg 256 bulundu",
+            "tg_search(chat+topic): isError=false; scope.chat.id=-1003930719892, topic=180; msg 256 bulundu",
             is_error is False
             and isinstance(payload, dict)
             and payload.get("ok") is True
             and "256" in [str(x) for x in forum_msg_ids]
-            and str((forum_scope.get("chat") or {}).get("id")) == "-1001234567001"
+            and str((forum_scope.get("chat") or {}).get("id")) == "-1003930719892"
             and forum_scope.get("topic") == 180,
             f"isError={is_error}, scope={forum_scope!r}, msg_ids={forum_msg_ids}, payload={str(payload)[:300]}",
         )
@@ -547,7 +620,7 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
 
         checker.section("4d) mükerrer ön kontrol — salt okunur (tg_precheck_upload)")
         is_error, payload = server.call_tool(
-            47, "tg_get_messages", {"chat": "-1001234567001", "topic": 180, "limit": 1}
+            47, "tg_get_messages", {"chat": "-1003930719892", "topic": 180, "limit": 1}
         )
         caption_msg = (((payload.get("data") or {}).get("items") or [{}])[0]) if isinstance(payload, dict) else {}
         caption = caption_msg.get("text") or ""
@@ -565,7 +638,7 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
                 48, "tg_precheck_upload",
                 {
                     "file_path": str(pc_file),
-                    "target": "-1001234567001",
+                    "target": "-1003930719892",
                     "topic": 180,
                     "caption": caption,
                     "scan_limit": 100,
@@ -603,7 +676,7 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
                 49, "tg_precheck_upload",
                 {
                     "file_path": str(pc_file),
-                    "target": "-1001234567001",
+                    "target": "-1003930719892",
                     "topic": 180,
                     "caption": f"TGAPI-MCP-olmayan-{os.getpid()}-{int(time.time())}",
                     "scan_limit": 100,
@@ -648,7 +721,7 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
                 "dest_dir": "/tmp/tgapi_mcp_dl",
                 "chat": "me",
                 "message_id": 450,
-                "message_link": "https://t.me/c/1234567001/256",
+                "message_link": "https://t.me/c/3930719892/256",
             },
         )
         checker.check(
@@ -664,6 +737,158 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
         )
         checker.check(
             "tg_upload_file(reply_to_message_id var, target yok) → isError=true + VALIDATION_ERROR",
+            is_error is True
+            and isinstance(payload, dict)
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+
+        checker.section(
+            "4f) tg_forward — yalnızca şema/istemci doğrulaması (gerçek iletme YOK)"
+        )
+        is_error, payload = server.call_tool(
+            54, "tg_forward", {"chat": "me", "message_id": 480}
+        )
+        checker.check(
+            "tg_forward(target yok) → isError=true + VALIDATION_ERROR (HTTP çağrısı yok)",
+            is_error is True
+            and isinstance(payload, dict)
+            and payload.get("ok") is False
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(55, "tg_forward", {"target": "me"})
+        checker.check(
+            "tg_forward(kaynak yok) → isError=true + VALIDATION_ERROR",
+            is_error is True
+            and isinstance(payload, dict)
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(
+            56, "tg_forward",
+            {
+                "target": "me",
+                "chat": "me",
+                "message_id": 480,
+                "message_link": "https://t.me/c/3930719892/256",
+            },
+        )
+        checker.check(
+            "tg_forward(message_link + chat/message_id birlikte) → isError=true + VALIDATION_ERROR",
+            is_error is True
+            and isinstance(payload, dict)
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(
+            57, "tg_forward", {"target": "me", "chat": "me"}
+        )
+        checker.check(
+            "tg_forward(chat var, message_id yok) → isError=true + VALIDATION_ERROR",
+            is_error is True
+            and isinstance(payload, dict)
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(
+            58, "tg_forward",
+            {"target": "me", "chat": "me", "message_id": 480, "drop_media_captions": True},
+        )
+        checker.check(
+            "tg_forward(drop_media_captions=true, hide_author yok) → isError=true + VALIDATION_ERROR",
+            is_error is True
+            and isinstance(payload, dict)
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(
+            59, "tg_forward", {"target": "me", "message_id": 480}
+        )
+        checker.check(
+            "tg_forward(message_id var, chat yok) → isError=true + VALIDATION_ERROR",
+            is_error is True
+            and isinstance(payload, dict)
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+
+        checker.section(
+            "4g) tg_send_album — yalnızca şema/istemci doğrulaması (gerçek albüm gönderimi YOK)"
+        )
+        is_error, payload = server.call_tool(60, "tg_send_album", {"target": "me"})
+        checker.check(
+            "tg_send_album(items yok) → isError=true + VALIDATION_ERROR (HTTP çağrısı yok)",
+            is_error is True
+            and isinstance(payload, dict)
+            and payload.get("ok") is False
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(
+            61, "tg_send_album", {"target": "me", "items": []}
+        )
+        checker.check(
+            "tg_send_album(items boş) → isError=true + VALIDATION_ERROR",
+            is_error is True
+            and isinstance(payload, dict)
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(
+            62,
+            "tg_send_album",
+            {
+                "target": "me",
+                "items": [{"file_path": f"/tmp/x{i}.bin"} for i in range(11)],
+            },
+        )
+        checker.check(
+            "tg_send_album(11 öğe) → isError=true + VALIDATION_ERROR",
+            is_error is True
+            and isinstance(payload, dict)
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(
+            63,
+            "tg_send_album",
+            {"target": "me", "items": [{"caption": "file_path yok"}]},
+        )
+        checker.check(
+            "tg_send_album(öğede file_path yok) → isError=true + VALIDATION_ERROR",
+            is_error is True
+            and isinstance(payload, dict)
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(
+            64, "tg_send_album", {"target": "me", "items": [{"file_path": "   "}]}
+        )
+        checker.check(
+            "tg_send_album(öğede file_path boş) → isError=true + VALIDATION_ERROR",
+            is_error is True
+            and isinstance(payload, dict)
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(
+            65, "tg_send_album", {"items": [{"file_path": "/tmp/x.bin"}]}
+        )
+        checker.check(
+            "tg_send_album(target yok) → isError=true + VALIDATION_ERROR",
+            is_error is True
+            and isinstance(payload, dict)
+            and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
+            f"isError={is_error}, payload={str(payload)[:300]}",
+        )
+        is_error, payload = server.call_tool(
+            66,
+            "tg_send_album",
+            {"target": "  ", "items": [{"file_path": "/tmp/x.bin"}]},
+        )
+        checker.check(
+            "tg_send_album(target boş) → isError=true + VALIDATION_ERROR",
             is_error is True
             and isinstance(payload, dict)
             and (payload.get("error") or {}).get("code") == "VALIDATION_ERROR",
@@ -745,7 +970,7 @@ def run_protocol_checks(checker: Checker, timeout: float, url: Optional[str]) ->
             f"stderr: {stderr_text[:200]!r}",
         )
         if stderr_text.strip() and os.environ.get("TGAPI_MCP_TEST_VERBOSE"):
-            print("  --- mcp_server stderr ---")
+            print("  --- mcp sunucusu stderr ---")
             print("  " + stderr_text.strip().replace("\n", "\n  "))
 
 
@@ -780,7 +1005,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--url",
         default=None,
-        help="API taban adresi (mcp_server.py'ye --url olarak geçirilir; varsayılan TGAPI_URL / .env)",
+        help="API taban adresi (sunucuya --url olarak geçirilir; varsayılan TGAPI_URL / .env)",
     )
     args = parser.parse_args(argv)
 
@@ -799,8 +1024,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"\n  FAIL  test kesildi — {exc}")
         print(
             "\nİpucu: API sunucusu ayakta mı? `curl -s http://127.0.0.1:8099/v1/health` "
-            "veya `bash run.sh`. `mcp_server.py`'yi elle denemek için: "
-            "`echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}' | python3 mcp_server.py`",
+            "veya `bash run.sh`. Sunucuyu elle denemek için: "
+            "`echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}' | python3 -m clients.tgapi_mcp`",
             file=sys.stderr,
         )
 

@@ -1,19 +1,26 @@
-"""MCP stdio sunucusu testleri: `mcp_server.py` alt süreç olarak (CONTRACT §6 + §10.5 + §11–§17).
+"""MCP stdio sunucusu testleri: `python -m clients.tgapi_mcp` alt süreç olarak (CONTRACT §6 + §10.5 + §11–§19).
 
-Kapsam: initialize → notifications/initialized → ping → tools/list (**12 araç**:
-`tg_search`, `tg_precheck_upload`, `tg_download` dahil) → tg_health /
+Kapsam: initialize → notifications/initialized → ping → tools/list (**14 araç**:
+`tg_search`, `tg_precheck_upload`, `tg_download`, `tg_forward`, `tg_send_album` dahil) → tg_health /
 tg_list_accounts / tg_get_messages (salt okunur) → tg_get_messages `topic`
 filtresi → tg_list_topics (forum listesi, `q`, forum olmayan sohbette hata) →
 tg_search (global `Regular Show`, chat+topic `Eileen` → msg 256; boş `q` hata) →
 tg_precheck_upload (salt okunur grup taraması; msg 256 caption → `exists=true`;
 forum olmayan + topic → hata) → şema alanları (`tg_send_message` /
 `tg_upload_file` `reply_to_message_id`, `tg_upload_file` `precheck`,
-`tg_search`/`tg_precheck_upload`/`tg_download` parametreleri) → geçersiz araç ve
-eksik parametre hataları (`isError=true`). Gerçek mesaj GÖNDERİLMEZ, gerçek
-download/send MCP çağrısı yapılmaz, silme yoktur; tüm araç çağrıları salt
-okunurdur (GET / precheck) ve `test` hesabıyla sınırlıdır.
+`tg_search`/`tg_precheck_upload`/`tg_download`/`tg_forward`/`tg_send_album`
+parametreleri; `tg_send_album` `items` 1..10 + `target` zorunlu, öğe şeması) →
+`tg_forward` doğrulama hataları (target/kaynak eksik, ikisi birlikte,
+`drop_media_captions` + `hide_author=false`; `isError=true`; canlı mesaj
+oluşturulmaz) → `tg_send_album` doğrulama hataları (items yok/boş/11+,
+öğede file_path eksik/boş, geçersiz `as`/`topic`/`part_size_kb`/`concurrency`,
+target yok; `isError=true`; canlı mesaj oluşturulmaz) → geçersiz araç ve eksik
+parametre hataları (`isError=true`).
+Gerçek mesaj GÖNDERİLMEZ, gerçek download/send/forward/album MCP çağrısı yapılmaz,
+silme yoktur; tüm araç çağrıları salt okunurdur (GET / precheck) ve `test`
+hesabıyla sınırlıdır.
 
-`mcp_server.py` yoksa veya canlı API yoksa skip + not (QA-RAPORU.md).
+`clients/tgapi_mcp` paketi yoksa veya canlı API yoksa skip + not (QA-RAPORU.md).
 """
 from __future__ import annotations
 
@@ -34,7 +41,7 @@ from qa_helpers import REQUEST_ID_RE
 pytestmark = [pytest.mark.integration]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MCP_SERVER = REPO_ROOT / "mcp_server.py"
+MCP_SERVER = REPO_ROOT / "clients" / "tgapi_mcp" / "__main__.py"
 EXAMPLES_MCP_TEST = REPO_ROOT / "examples" / "mcp_test.py"
 
 EXPECTED_TOOLS = [
@@ -50,11 +57,13 @@ EXPECTED_TOOLS = [
     "tg_search",
     "tg_precheck_upload",
     "tg_download",
+    "tg_forward",
+    "tg_send_album",
 ]
 
 
 class McpStdioClient:
-    """`mcp_server.py` alt sürecini satır-başına JSON-RPC ile yöneten küçük istemci."""
+    """`python -m clients.tgapi_mcp` alt sürecini satır-başına JSON-RPC ile yöneten küçük istemci."""
 
     def __init__(self, *, url: str, api_key: str, timeout: float = 20.0) -> None:
         self.timeout = timeout
@@ -62,8 +71,11 @@ class McpStdioClient:
         env["TGAPI_URL"] = url
         env["TGAPI_API_KEY"] = api_key
         env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONPATH"] = os.pathsep.join(
+            filter(None, [str(REPO_ROOT), env.get("PYTHONPATH")])
+        )
         self.proc = subprocess.Popen(
-            [sys.executable, str(MCP_SERVER)],
+            [sys.executable, "-m", "clients.tgapi_mcp"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -178,7 +190,7 @@ class McpStdioClient:
 @pytest.fixture(scope="module")
 def mcp(base_url, server_ready, api_key):
     if not MCP_SERVER.is_file():
-        pytest.skip("mcp_server.py yok; MCP stdio testleri atlandı")
+        pytest.skip("clients/tgapi_mcp paketi yok; MCP stdio testleri atlandı")
     client = McpStdioClient(url=base_url, api_key=api_key)
     try:
         init = client.request(
@@ -217,17 +229,17 @@ def test_mcp_ping(mcp):
     assert isinstance(resp.get("result"), dict), f"ping result: {resp}"
 
 
-def test_mcp_tools_list_has_twelve_tools_with_schemas(mcp):
-    """CONTRACT §10.5 + §17: `tools/list` 12 araç döner (`tg_search`, `tg_precheck_upload`, `tg_download` dahil)."""
+def test_mcp_tools_list_has_fourteen_tools_with_schemas(mcp):
+    """CONTRACT §10.5 + §17 + §18 + §19: `tools/list` 14 araç döner (`tg_forward`, `tg_send_album` dahil)."""
     resp = mcp.request("tools/list")
     assert "error" not in resp, f"tools/list hatası: {resp}"
     result = resp["result"]
     tools = result.get("tools")
     assert isinstance(tools, list), f"tools list değil: {result}"
     names = [t.get("name") for t in tools]
-    assert len(tools) == 12, f"12 araç beklendi, gelen {len(tools)}: {names}"
+    assert len(tools) == 14, f"14 araç beklendi, gelen {len(tools)}: {names}"
     assert names == EXPECTED_TOOLS or sorted(names) == sorted(EXPECTED_TOOLS), f"araç adları: {names}"
-    assert len(set(names)) == 12, f"araç adları benzersiz değil: {names}"
+    assert len(set(names)) == 14, f"araç adları benzersiz değil: {names}"
     by_name = {t["name"]: t for t in tools}
     for name, tool in by_name.items():
         assert isinstance(tool.get("description"), str) and tool["description"], f"{name}: açıklama yok"
@@ -319,6 +331,106 @@ def test_mcp_tools_list_has_twelve_tools_with_schemas(mcp):
     assert dl_props["message_link"].get("type") == "string", f"tg_download.message_link: {dl_props['message_link']}"
     assert dl_props["message_id"].get("type") == "integer" and dl_props["message_id"].get("minimum") == 1, (
         f"tg_download.message_id: {dl_props['message_id']}"
+    )
+    # CONTRACT §18: tg_forward (target zorunlu; message_link VEYA chat+message_id; topic/hide_author/
+    # drop_media_captions/account/idempotency_key/wait_seconds opsiyonel)
+    fwd_schema = by_name["tg_forward"]["inputSchema"]
+    fwd_props = fwd_schema.get("properties") or {}
+    assert set(fwd_schema.get("required") or []) == {"target"}, (
+        f"tg_forward yalnız target zorunlu olmalı: {fwd_schema.get('required')!r}"
+    )
+    for opt in (
+        "message_link",
+        "chat",
+        "message_id",
+        "topic",
+        "hide_author",
+        "drop_media_captions",
+        "account",
+        "idempotency_key",
+        "wait_seconds",
+    ):
+        assert opt in fwd_props, f"tg_forward.{opt} şemada yok: {sorted(fwd_props)}"
+        assert opt not in (fwd_schema.get("required") or []), f"tg_forward.{opt} opsiyonel olmalı"
+    assert fwd_props["target"].get("type") == "string", f"tg_forward.target: {fwd_props['target']}"
+    assert fwd_props["message_link"].get("type") == "string", f"tg_forward.message_link: {fwd_props['message_link']}"
+    assert fwd_props["chat"].get("type") == "string", f"tg_forward.chat: {fwd_props['chat']}"
+    assert fwd_props["message_id"].get("type") == "integer" and fwd_props["message_id"].get("minimum") == 1, (
+        f"tg_forward.message_id: {fwd_props['message_id']}"
+    )
+    assert fwd_props["topic"].get("type") == "integer" and fwd_props["topic"].get("minimum") == 1, (
+        f"tg_forward.topic: {fwd_props['topic']}"
+    )
+    assert fwd_props["hide_author"].get("type") == "boolean", f"tg_forward.hide_author: {fwd_props['hide_author']}"
+    assert fwd_props["drop_media_captions"].get("type") == "boolean", (
+        f"tg_forward.drop_media_captions: {fwd_props['drop_media_captions']}"
+    )
+    assert fwd_props["idempotency_key"].get("type") == "string", (
+        f"tg_forward.idempotency_key: {fwd_props['idempotency_key']}"
+    )
+    # CONTRACT §19: tg_send_album (items 1..10 + target zorunlu; topic/reply_to_message_id/
+    # silent/part_size_kb/concurrency/account/idempotency_key/wait_seconds opsiyonel)
+    album_schema = by_name["tg_send_album"]["inputSchema"]
+    album_props = album_schema.get("properties") or {}
+    assert set(album_schema.get("required") or []) == {"items", "target"}, (
+        f"tg_send_album items+target zorunlu olmalı: {album_schema.get('required')!r}"
+    )
+    for req in ("items", "target"):
+        assert req in album_props, f"tg_send_album.{req} şemada yok: {sorted(album_props)}"
+    for opt in (
+        "topic",
+        "reply_to_message_id",
+        "silent",
+        "part_size_kb",
+        "concurrency",
+        "account",
+        "idempotency_key",
+        "wait_seconds",
+    ):
+        assert opt in album_props, f"tg_send_album.{opt} şemada yok: {sorted(album_props)}"
+        assert opt not in (album_schema.get("required") or []), f"tg_send_album.{opt} opsiyonel olmalı"
+    assert album_props["target"].get("type") == "string", f"tg_send_album.target: {album_props['target']}"
+    album_items_schema = album_props["items"]
+    assert album_items_schema.get("type") == "array", f"tg_send_album.items tipi: {album_items_schema}"
+    assert album_items_schema.get("minItems") == 1, f"tg_send_album.items minItems: {album_items_schema}"
+    assert album_items_schema.get("maxItems") == 10, f"tg_send_album.items maxItems: {album_items_schema}"
+    entry_schema = album_items_schema.get("items") or {}
+    assert entry_schema.get("type") == "object", f"tg_send_album.items.items: {entry_schema}"
+    assert set(entry_schema.get("required") or []) == {"file_path"}, (
+        f"tg_send_album öğesinde yalnız file_path zorunlu olmalı: {entry_schema.get('required')!r}"
+    )
+    entry_props = entry_schema.get("properties") or {}
+    assert entry_props.get("file_path", {}).get("type") == "string", (
+        f"tg_send_album.items[].file_path: {entry_props.get('file_path')!r}"
+    )
+    for opt in ("caption", "parse_mode", "as", "supports_streaming", "thumbnail"):
+        assert opt in entry_props, f"tg_send_album.items[].{opt} şemada yok: {sorted(entry_props)}"
+        assert opt not in (entry_schema.get("required") or []), f"tg_send_album.items[].{opt} opsiyonel olmalı"
+    assert set(entry_props["as"].get("enum") or []) == {"auto", "video", "document"}, (
+        f"tg_send_album.items[].as enum: {entry_props['as']}"
+    )
+    assert set(entry_props["parse_mode"].get("enum") or []) == {"html", "md"}, (
+        f"tg_send_album.items[].parse_mode enum: {entry_props['parse_mode']}"
+    )
+    assert entry_props["supports_streaming"].get("type") == "boolean", (
+        f"tg_send_album.items[].supports_streaming: {entry_props['supports_streaming']}"
+    )
+    assert album_props["topic"].get("type") == "integer" and album_props["topic"].get("minimum") == 1, (
+        f"tg_send_album.topic: {album_props['topic']}"
+    )
+    assert album_props["reply_to_message_id"].get("type") == "integer" and (
+        album_props["reply_to_message_id"].get("minimum") == 1
+    ), f"tg_send_album.reply_to_message_id: {album_props['reply_to_message_id']}"
+    assert album_props["silent"].get("type") == "boolean", f"tg_send_album.silent: {album_props['silent']}"
+    assert album_props["part_size_kb"].get("type") == "integer" and set(
+        album_props["part_size_kb"].get("enum") or []
+    ) == {128, 256, 512}, f"tg_send_album.part_size_kb: {album_props['part_size_kb']}"
+    assert album_props["concurrency"].get("type") == "integer" and (
+        album_props["concurrency"].get("minimum"),
+        album_props["concurrency"].get("maximum"),
+    ) == (1, 32), f"tg_send_album.concurrency: {album_props['concurrency']}"
+    assert album_props["idempotency_key"].get("type") == "string", (
+        f"tg_send_album.idempotency_key: {album_props['idempotency_key']}"
     )
     # CONTRACT §12 + §14.2: reply_to_message_id (send + upload), precheck (upload)
     upload_schema = by_name["tg_upload_file"]["inputSchema"]
@@ -417,7 +529,7 @@ def test_mcp_tg_get_messages_topic_call(mcp):
     """CONTRACT §10.5: `tg_get_messages` `topic=154` → yalnız Sezon 06 mesajları (salt okunur)."""
     result = mcp.call_tool(
         "tg_get_messages",
-        {"account": "test", "chat": "-1001234567001", "topic": 154, "limit": 3},
+        {"account": "test", "chat": "-1003930719892", "topic": 154, "limit": 3},
     )
     assert result.get("isError") in (False, None), f"tg_get_messages(topic) hata döndürdü: {result}"
     payload = mcp.tool_payload(result)
@@ -440,7 +552,7 @@ def test_mcp_tg_get_messages_topic_call(mcp):
 def test_mcp_tg_list_topics_call(mcp):
     """CONTRACT §10.5: `tg_list_topics` (chat, limit=3) → isError=false, items [180, 154, 117]."""
     result = mcp.call_tool(
-        "tg_list_topics", {"account": "test", "chat": "-1001234567001", "limit": 3}
+        "tg_list_topics", {"account": "test", "chat": "-1003930719892", "limit": 3}
     )
     assert result.get("isError") in (False, None), f"tg_list_topics hata döndürdü: {result}"
     payload = mcp.tool_payload(result)
@@ -449,7 +561,7 @@ def test_mcp_tg_list_topics_call(mcp):
     data = payload.get("data")
     assert isinstance(data, dict), f"tg_list_topics data: {data!r}"
     chat = data.get("chat")
-    assert isinstance(chat, dict) and chat.get("id") == -1001234567001, f"tg_list_topics.chat: {chat!r}"
+    assert isinstance(chat, dict) and chat.get("id") == -1003930719892, f"tg_list_topics.chat: {chat!r}"
     assert chat.get("is_forum") is True, f"chat.is_forum: {chat.get('is_forum')!r}"
     items = data.get("items")
     assert isinstance(items, list), f"tg_list_topics.items list değil: {data!r}"
@@ -486,7 +598,7 @@ def test_mcp_tg_list_topics_q_filter(mcp):
     """`tg_list_topics` `q` parametresi MCP üzerinden API'ye iletilir: `q="Sezon 07"` → [180]."""
     result = mcp.call_tool(
         "tg_list_topics",
-        {"account": "test", "chat": "-1001234567001", "q": "Sezon 07"},
+        {"account": "test", "chat": "-1003930719892", "q": "Sezon 07"},
     )
     assert result.get("isError") in (False, None), f"tg_list_topics(q) hata döndürdü: {result}"
     payload = mcp.tool_payload(result)
@@ -537,8 +649,8 @@ def test_mcp_tg_get_messages_topic_non_forum_is_error(mcp):
 @pytest.mark.parametrize(
     "arguments",
     [
-        {"chat": "-1001234567001", "topic": 0, "limit": 3},
-        {"chat": "-1001234567001", "topic": "abc", "limit": 3},
+        {"chat": "-1003930719892", "topic": 0, "limit": 3},
+        {"chat": "-1003930719892", "topic": "abc", "limit": 3},
     ],
 )
 def test_mcp_tg_get_messages_invalid_topic_is_error(mcp, arguments):
@@ -590,7 +702,7 @@ def test_mcp_tg_search_chat_topic_call(mcp):
     """`tg_search` chat+topic (RS 180, `q="Eileen"`) → msg 256; scope.chat forum + scope.topic=180."""
     result = mcp.call_tool(
         "tg_search",
-        {"account": "test", "chat": "-1001234567001", "topic": 180, "q": "Eileen", "limit": 5},
+        {"account": "test", "chat": "-1003930719892", "topic": 180, "q": "Eileen", "limit": 5},
     )
     assert result.get("isError") in (False, None), f"tg_search(chat+topic) hata döndürdü: {result}"
     payload = mcp.tool_payload(result)
@@ -598,7 +710,7 @@ def test_mcp_tg_search_chat_topic_call(mcp):
     data = payload.get("data") or {}
     scope = data.get("scope") or {}
     assert scope.get("global") is False, f"scope.global: {scope.get('global')!r}"
-    assert (scope.get("chat") or {}).get("id") == -1001234567001, f"scope.chat: {scope.get('chat')!r}"
+    assert (scope.get("chat") or {}).get("id") == -1003930719892, f"scope.chat: {scope.get('chat')!r}"
     assert (scope.get("chat") or {}).get("is_forum") is True, f"scope.chat.is_forum: {scope.get('chat')!r}"
     assert scope.get("topic") == 180, f"scope.topic: {scope.get('topic')!r}"
     items = data.get("items")
@@ -622,7 +734,7 @@ def test_mcp_tg_search_empty_q_is_error(mcp):
 
 def test_mcp_tg_search_non_forum_topic_is_error(mcp):
     """`tg_search` forum olmayan sohbet + `topic` → isError=true + `NOT_A_FORUM` zarfı."""
-    result = mcp.call_tool("tg_search", {"account": "test", "chat": "-1001234567002", "topic": 5, "q": "x"})
+    result = mcp.call_tool("tg_search", {"account": "test", "chat": "-1004394009245", "topic": 5, "q": "x"})
     assert result.get("isError") is True, f"non-forum+topic isError=true olmalı: {result}"
     payload = mcp.tool_payload(result)
     assert payload.get("ok") is False, f"hata zarfı: {payload}"
@@ -640,7 +752,7 @@ def test_mcp_tg_precheck_upload_call(mcp, tmp_path):
         "tg_precheck_upload",
         {
             "account": "test",
-            "target": "-1001234567001",
+            "target": "-1003930719892",
             "topic": 180,
             "caption": caption,
             "file_path": str(local),
@@ -725,6 +837,8 @@ def test_mcp_unknown_tool_is_error(mcp):
         ("tg_precheck_upload", {}),
         ("tg_precheck_upload", {"file_path": "/tmp/qa_mcp_eksik_target.bin"}),
         ("tg_download", {}),
+        ("tg_forward", {}),
+        ("tg_send_album", {}),
     ],
 )
 def test_mcp_missing_required_params_is_error(mcp, tool, arguments):
@@ -758,6 +872,92 @@ def test_mcp_upload_missing_file_does_not_create_job(mcp):
     assert code in ("FILE_NOT_FOUND", "PATH_NOT_ALLOWED", "VALIDATION_ERROR"), f"error.code: {code!r}"
 
 
+@pytest.mark.parametrize(
+    "arguments,note",
+    [
+        ({}, "target yok"),
+        ({"target": "me"}, "kaynak yok"),
+        ({"target": "me", "chat": "me"}, "chat var message_id yok"),
+        ({"target": "me", "message_id": 1}, "message_id var chat yok"),
+        (
+            {"target": "me", "message_link": "https://t.me/c/3930719892/256", "chat": "me", "message_id": 256},
+            "message_link + chat/message_id birlikte",
+        ),
+        (
+            {"target": "me", "chat": "me", "message_id": 1, "drop_media_captions": True},
+            "drop_media_captions=true hide_author=false",
+        ),
+        ({"target": "me", "chat": "me", "message_id": 0}, "message_id 0 (<1)"),
+    ],
+)
+def test_mcp_tg_forward_validation_errors_is_error(mcp, arguments, note):
+    """CONTRACT §18: tg_forward geçersiz argümanlar → `isError=true` + `VALIDATION_ERROR`; job/mesaj oluşmaz."""
+    result = mcp.call_tool("tg_forward", arguments)
+    assert result.get("isError") is True, f"tg_forward ({note}): isError=true olmalı: {result}"
+    payload = mcp.tool_payload(result)
+    assert payload.get("ok") is False, f"tg_forward ({note}) hata zarfı: {payload}"
+    err = payload.get("error")
+    assert isinstance(err, dict), f"tg_forward ({note}) error dict değil: {payload}"
+    assert err.get("code") == "VALIDATION_ERROR", f"tg_forward ({note}) error.code: {err.get('code')!r}"
+    assert isinstance(err.get("message"), str) and err["message"], f"tg_forward ({note}) error.message yok: {err}"
+    # Yerel argüman doğrulaması HTTP'ye gitmediği için request_id null olabilir; anahtar bulunmalı.
+    assert "request_id" in payload, f"tg_forward ({note}) hata zarfında request_id anahtarı yok: {payload}"
+
+
+@pytest.mark.parametrize(
+    "arguments,note",
+    [
+        ({}, "target ve items yok"),
+        ({"target": "me"}, "items yok"),
+        ({"items": [{"file_path": "/tmp/qa_album_mcp.bin"}]}, "target yok"),
+        ({"target": "me", "items": []}, "items boş"),
+        (
+            {"target": "me", "items": [{"file_path": f"/tmp/qa_album_mcp_{i}.bin"} for i in range(11)]},
+            "11 öğe (>10)",
+        ),
+        ({"target": "me", "items": [{}]}, "öğede file_path yok"),
+        ({"target": "me", "items": [{"file_path": ""}]}, "öğede file_path boş"),
+        (
+            {"target": "me", "items": [{"file_path": "/tmp/qa_album_mcp.bin", "as": "audio"}]},
+            "öğede as geçersiz",
+        ),
+        ({"target": "me", "items": [{"file_path": "/tmp/qa_album_mcp.bin"}], "topic": 0}, "topic 0 (<1)"),
+        (
+            {"target": "me", "items": [{"file_path": "/tmp/qa_album_mcp.bin", "caption": 123}]},
+            "öğede caption string değil",
+        ),
+        (
+            {"target": "me", "items": [{"file_path": "/tmp/qa_album_mcp.bin"}], "part_size_kb": 300},
+            "part_size_kb 300 (128/256/512 değil)",
+        ),
+        (
+            {"target": "me", "items": [{"file_path": "/tmp/qa_album_mcp.bin"}], "concurrency": 0},
+            "concurrency 0 (<1)",
+        ),
+        (
+            {"target": "me", "items": [{"file_path": "/tmp/qa_album_mcp.bin"}], "reply_to_message_id": 0},
+            "reply_to_message_id 0 (<1)",
+        ),
+        (
+            {"target": "me", "items": [{"file_path": "/tmp/qa_album_mcp.bin"}], "dry_run": True},
+            "dry_run desteklenmez",
+        ),
+    ],
+)
+def test_mcp_tg_send_album_validation_errors_is_error(mcp, arguments, note):
+    """CONTRACT §19: tg_send_album geçersiz argümanlar → `isError=true` + `VALIDATION_ERROR`; job/mesaj oluşmaz."""
+    result = mcp.call_tool("tg_send_album", arguments)
+    assert result.get("isError") is True, f"tg_send_album ({note}): isError=true olmalı: {result}"
+    payload = mcp.tool_payload(result)
+    assert payload.get("ok") is False, f"tg_send_album ({note}) hata zarfı: {payload}"
+    err = payload.get("error")
+    assert isinstance(err, dict), f"tg_send_album ({note}) error dict değil: {payload}"
+    assert err.get("code") == "VALIDATION_ERROR", f"tg_send_album ({note}) error.code: {err.get('code')!r}"
+    assert isinstance(err.get("message"), str) and err["message"], f"tg_send_album ({note}) error.message yok: {err}"
+    # Yerel argüman doğrulaması HTTP'ye gitmediği için request_id null olabilir; anahtar bulunmalı.
+    assert "request_id" in payload, f"tg_send_album ({note}) hata zarfında request_id anahtarı yok: {payload}"
+
+
 # ---------------------------------------------------------------------------
 # examples/mcp_test.py (api-docs'un bağımsız duman testi) — salt okunur çağrılar
 # ---------------------------------------------------------------------------
@@ -768,6 +968,9 @@ def test_examples_mcp_test_script(base_url, server_ready, api_key):
     env["TGAPI_URL"] = base_url
     env["TGAPI_API_KEY"] = api_key
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(REPO_ROOT), env.get("PYTHONPATH")])
+    )
     proc = subprocess.run(
         [sys.executable, str(EXAMPLES_MCP_TEST)],
         cwd=str(REPO_ROOT),

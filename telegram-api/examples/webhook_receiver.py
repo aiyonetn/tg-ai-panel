@@ -24,7 +24,7 @@ Kullanım:
     python3 examples/webhook_receiver.py --port 8765 --secret 'en-az-8-karakter'
 
     # 2) Ayrı terminalde webhook'u kaydet (secret'ı create yanıtından alın):
-    .venv/bin/python tgapi_client.py webhook create \\
+    .venv/bin/python -m clients.tgapi_client webhook create \\
         --hook-url http://127.0.0.1:8765/hook --events job.done --secret 'en-az-8-karakter'
 
     # 3) Bir job tetikleyin (örn. dry-run upload) → alıcıya teslimat gelir.
@@ -71,7 +71,7 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
-from tgapi_client import ApiError, TGAPIClient, UsageError  # noqa: E402
+from clients.tgapi_client import ApiError, TGAPIClient, UsageError  # noqa: E402
 
 USER_AGENT = "tgapi-webhook-receiver/0.1.0"
 
@@ -522,7 +522,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             _log("  UYARI: --secret / TGAI_WEBHOOK_SECRET verilmedi; imza doğrulanmayacak.")
         else:
             _log("  HMAC-SHA256 imza doğrulaması açık (X-TGAI-Signature: sha256=...).")
-        _log("  Webhook kaydı için: tgapi_client.py webhook create --hook-url " + hook_url +
+        _log("  Webhook kaydı için: python -m clients.tgapi_client webhook create --hook-url " + hook_url +
              " --events job.done --secret '<ayni-sir>'")
     if args.fail_first:
         _log(f"  --fail-first {args.fail_first}: ilk {args.fail_first} teslimata HTTP 500 dönülecek.")

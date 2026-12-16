@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TG AI Panel — `tgapi_client.py` kullanım örneği (Python).
+"""TG AI Panel — `clients.tgapi_client` kullanım örneği (Python).
 
 Varsayılan çalıştırma SALT OKUNUR ve güvenlidir: sağlık, hesap listesi, sohbet
 listesi, `me` (Kaydedilenler) mesajları, forum konuları (topics: Regular Show
@@ -42,7 +42,7 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
-from tgapi_client import ApiError, TGAPIClient, UsageError, wait_for_job  # noqa: E402
+from clients.tgapi_client import ApiError, TGAPIClient, UsageError, wait_for_job  # noqa: E402
 
 TMP_DIR = Path("/tmp")
 
@@ -130,7 +130,7 @@ def step_readonly(client: TGAPIClient, account: Optional[str]) -> None:
 def step_topics(client: TGAPIClient, account: Optional[str]) -> None:
     """Forum konuları (salt okunur): listele → tek konu → konunun mesajları."""
     banner("5b) Forum konuları (topics) — salt okunur")
-    forum_chat = "-1001234567001"  # Regular Show (test forum grubu)
+    forum_chat = "-1003930719892"  # Regular Show (test forum grubu)
     try:
         topics = client.topics(forum_chat, account=account, limit=3)
         chat = topics.get("chat") or {}
@@ -209,7 +209,7 @@ def step_features(client: TGAPIClient, account: Optional[str]) -> None:
 
     try:
         res = client.search(
-            "Eileen", account=account, chat="-1001234567001", topic=180, limit=5
+            "Eileen", account=account, chat="-1003930719892", topic=180, limit=5
         )
         items = res.get("items") or []
         ids = [((item.get("message") or {}).get("id")) for item in items]
@@ -224,7 +224,7 @@ def step_features(client: TGAPIClient, account: Optional[str]) -> None:
     caption = ""
     try:
         msgs = client.messages(
-            account=account, chat="-1001234567001", topic=180, limit=1
+            account=account, chat="-1003930719892", topic=180, limit=1
         )
         msg = (msgs.get("items") or [{}])[0]
         caption = msg.get("text") or ""
@@ -245,7 +245,7 @@ def step_features(client: TGAPIClient, account: Optional[str]) -> None:
             try:
                 pre = client.precheck_upload(
                     {
-                        "target": "-1001234567001",
+                        "target": "-1003930719892",
                         "topic": 180,
                         "file_path": str(tmp),
                         "caption": caption,
@@ -473,7 +473,7 @@ def step_send_small(client: TGAPIClient, account: Optional[str]) -> int:
             print(f"  HATA: {final_msg_job.get('error')}")
             exit_code = 1
         print(
-            "Doğrulama: `tgapi_client.py messages --chat me --limit 5` ile mesajları "
+            "Doğrulama: `python -m clients.tgapi_client messages --chat me --limit 5` ile mesajları "
             "görebilirsiniz. v0.1'de silme yoktur; demo mesajları Kaydedilenler'de kalır."
         )
         return exit_code
@@ -491,7 +491,7 @@ def step_send_small(client: TGAPIClient, account: Optional[str]) -> int:
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "tgapi_client.py kullanım örneği. Varsayılan: salt okunur adımlar "
+            "clients.tgapi_client kullanım örneği. Varsayılan: salt okunur adımlar "
             "(search, medya bilgisi, precheck, webhook listesi dahil); --dry-run-mb "
             "ile hız ölçümü; --download-small ile me'deki mevcut dosyayı indirme; "
             "--send-small ile `me` hedefine gerçek gönderim."
