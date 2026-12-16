@@ -10,6 +10,8 @@
 telegram-api/config/telegram.env
 *.session
 **/*.session
+*.session-*
+**/*.session-*
 **/.hesap_ekle.json
 telegram-api/config/accounts.json
 telegram-api/data/

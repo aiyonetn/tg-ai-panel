@@ -1,4 +1,4 @@
-"""Canlı API: forum topic (konu) uçları — tamamen salt okunur (CONTRACT §10).
+"""Canlı API: forum topic (konu) okuma uçları + OpenAPI şema/path envanteri (CONTRACT §10).
 
 Kapsam:
 - `GET /v1/chats/{chat}/topics`: Regular Show (`-1003930719892`) 9 öğe / `count=8`,
@@ -10,12 +10,14 @@ Kapsam:
   [256, 216, 215]; `topic=2` → [247, 13, 12]; `topic` yok → eski normal liste.
 - Forum olmayan sohbet (`-1004394009245`) ve `me` → 400 `NOT_A_FORUM`; bilinmeyen
   sohbet → 400/404 zarfı; anahtarsız → 401; `account=yok` → 404 `ACCOUNT_UNKNOWN`.
-- OpenAPI: 14 path, 5 yeni şema, `/v1/messages` `topic` parametresi.
+- OpenAPI: 40 path / 46 işlem (topic + feature + accounts/session + message actions +
+  chat admin + bulk forward dahil), 5 topic şeması, `/v1/messages` `topic` parametresi.
 - Regresyon: health (`name="TG AI Panel"`), chats, `messages?chat=me`, openapi, auth 401.
 
-Kurallar (CONTRACT §10.6): TÜM istekler GET; gruplara mesaj GÖNDERİLMEZ, silme yok,
-`a` hesabı kullanılmaz, yalnızca `test` hesabı. Test grupları statiktir; mesaj
-gönderilmediği için beklenen ID/sıralar sabittir.
+Kurallar (CONTRACT §10.6): Bu dosyadaki canlı okuma istekleri GET'tir; gruplara mesaj
+GÖNDERİLMEZ, HTTP DELETE metodu yoktur (mesaj silme ancak bilinçli
+`POST /v1/messages/delete` çağrısıyla yapılır), `a` hesabı kullanılmaz, yalnızca `test`
+hesabı. Test grupları statiktir; mesaj gönderilmediği için beklenen ID/sıralar sabittir.
 """
 from __future__ import annotations
 
@@ -601,7 +603,6 @@ def test_topics_bearer_auth_allowed(bearer):
 @pytest.mark.parametrize(
     "method,path",
     [
-        ("POST", f"/v1/chats/{RS_CHAT}/topics"),
         ("PUT", f"/v1/chats/{RS_CHAT}/topics"),
         ("PATCH", f"/v1/chats/{RS_CHAT}/topics"),
         ("DELETE", f"/v1/chats/{RS_CHAT}/topics"),
@@ -609,15 +610,15 @@ def test_topics_bearer_auth_allowed(bearer):
         ("DELETE", f"/v1/chats/{RS_CHAT}/topics/180"),
     ],
 )
-def test_topics_read_only_method_not_allowed(api, method, path):
-    """Topic uçları salt okunur: yazma/silme metotları 405 zarfı döner."""
+def test_topics_unsupported_method_not_allowed(api, method, path):
+    """Topic uçlarında tanımsız metotlar (POST create / PATCH edit hariç) 405 zarfı döner."""
     resp = api.request(method, path, json={} if method in ("POST", "PUT", "PATCH") else None)
     assert resp.status_code == 405, f"{method} {path}: 405 beklendi, gelen {resp.status_code}"
     assert_error(resp, status=405)
 
 
 # ===========================================================================
-# 5) OPENAPI: 24 PATH / 27 İŞLEM, YENİ ŞEMALAR, `/v1/messages` `topic` PARAMETRESİ
+# 5) OPENAPI: 40 PATH / 46 İŞLEM, YENİ ŞEMALAR, `/v1/messages` `topic` PARAMETRESİ
 # ===========================================================================
 OLD_PATHS = {
     "/v1/health",
@@ -636,35 +637,70 @@ OLD_PATHS = {
 TOPIC_LIST_PATH = "/v1/chats/{chat}/topics"
 TOPIC_DETAIL_PATH = "/v1/chats/{chat}/topics/{topic_id}"
 TOPIC_PATHS = (TOPIC_LIST_PATH, TOPIC_DETAIL_PATH)
-# CONTRACT §11–§16 (feature eki): 8 yeni path; §18 (forward) 1 yeni path; §19 (albums) 1 yeni path.
-# Toplam: 12 eski + 2 topic + 8 feature + 1 forward + 1 albums = 24 path.
-# İşlem sayısı: eski 13 (messages GET+POST) + topic 2 + feature 10 + forward 1 + album 1 = 27.
+# CONTRACT §11–§16 (feature eki): 8 yeni path; §18 (forward) 1; §19 (albums) 1;
+# Wave 1: accounts/session 7, message actions 3, chat admin 5, bulk forward 1.
+# Toplam: 12 eski + 2 topic + 26 feature = 40 path.
+# İşlem sayısı: 12 eski path (13 işlem; /v1/accounts artık GET+POST → 14) + topic 2 GET
+# + topic yeni POST/PATCH (2) + feature 10 + accounts/session 7 + message actions 3
+# + chat admin 5 + bulk forward 1 = 46 işlem.
 FEATURE_PATHS = {
     "/v1/search",
     "/v1/uploads/precheck",
     "/v1/downloads",
     "/v1/forward",
+    "/v1/forward/bulk",
     "/v1/albums",
     "/v1/webhooks",
     "/v1/webhooks/{webhook_id}",
     "/v1/webhooks/{webhook_id}/test",
     "/v1/webhooks/{webhook_id}/deliveries",
     "/v1/jobs/{job_id}/events",
+    "/v1/accounts/{account}/remove",
+    "/v1/accounts/{account}/status",
+    "/v1/accounts/{account}/login/send-code",
+    "/v1/accounts/{account}/login/verify",
+    "/v1/accounts/{account}/login/qr/start",
+    "/v1/accounts/{account}/login/qr/{login_id}",
+    "/v1/accounts/{account}/logout",
+    "/v1/messages/edit",
+    "/v1/messages/delete",
+    "/v1/messages/react",
+    "/v1/chats/join",
+    "/v1/chats/leave",
+    "/v1/chats/{chat}/participants",
+    "/v1/chats/{chat}/invite",
+    "/v1/chats/{chat}/pin",
 }
 FEATURE_METHODS = {
     "/v1/search": {"get"},
     "/v1/uploads/precheck": {"post"},
     "/v1/downloads": {"post"},
     "/v1/forward": {"post"},
+    "/v1/forward/bulk": {"post"},
     "/v1/albums": {"post"},
     "/v1/webhooks": {"get", "post"},
     "/v1/webhooks/{webhook_id}": {"get", "patch"},
     "/v1/webhooks/{webhook_id}/test": {"post"},
     "/v1/webhooks/{webhook_id}/deliveries": {"get"},
     "/v1/jobs/{job_id}/events": {"get"},
+    "/v1/accounts/{account}/remove": {"post"},
+    "/v1/accounts/{account}/status": {"get"},
+    "/v1/accounts/{account}/login/send-code": {"post"},
+    "/v1/accounts/{account}/login/verify": {"post"},
+    "/v1/accounts/{account}/login/qr/start": {"post"},
+    "/v1/accounts/{account}/login/qr/{login_id}": {"get"},
+    "/v1/accounts/{account}/logout": {"post"},
+    "/v1/messages/edit": {"post"},
+    "/v1/messages/delete": {"post"},
+    "/v1/messages/react": {"post"},
+    "/v1/chats/join": {"post"},
+    "/v1/chats/leave": {"post"},
+    "/v1/chats/{chat}/participants": {"get"},
+    "/v1/chats/{chat}/invite": {"post"},
+    "/v1/chats/{chat}/pin": {"post"},
 }
-TOTAL_PATHS = 24
-TOTAL_OPERATIONS = 27
+TOTAL_PATHS = 40
+TOTAL_OPERATIONS = 46
 
 
 def _openapi_doc(http) -> dict:
@@ -675,25 +711,25 @@ def _openapi_doc(http) -> dict:
     return doc
 
 
-def test_openapi_has_24_paths_with_topic_and_feature_paths(http):
-    """CONTRACT §10 + §11–§16 + §18–§19: toplam 24 path / 27 işlem; eski 12 + topic 2 + feature 8 + forward 1 + albums 1 path korunur."""
+def test_openapi_has_40_paths_with_topic_and_feature_paths(http):
+    """CONTRACT §10–§19 + Wave 1: toplam 40 path / 46 işlem; eski 12 + topic 2 + feature 26 path korunur."""
     doc = _openapi_doc(http)
     paths = doc["paths"]
     expected = OLD_PATHS | set(TOPIC_PATHS) | FEATURE_PATHS
-    assert len(expected) == TOTAL_PATHS, f"beklenen path kümesi 24 olmalı: {len(expected)}"
-    assert len(paths) == TOTAL_PATHS, f"24 path beklendi, gelen {len(paths)}: {sorted(paths)}"
+    assert len(expected) == TOTAL_PATHS, f"beklenen path kümesi 40 olmalı: {len(expected)}"
+    assert len(paths) == TOTAL_PATHS, f"40 path beklendi, gelen {len(paths)}: {sorted(paths)}"
     assert set(paths) == expected, (
         f"path kümesi beklenmedik: eksik={sorted(expected - set(paths))}, "
         f"fazla={sorted(set(paths) - expected)}"
     )
     op_count = sum(len(ops) for ops in paths.values() if isinstance(ops, dict))
     assert op_count == TOTAL_OPERATIONS, (
-        f"27 işlem beklendi, gelen {op_count}: "
+        f"46 işlem beklendi, gelen {op_count}: "
         f"{ {p: sorted(ops) for p, ops in paths.items() if isinstance(ops, dict)} }"
     )
-    # Silme yok: OpenAPI'de hiç DELETE işlemi bulunmamalı (webhook DELETE dahil).
+    # HTTP DELETE metodu yoktur; mesaj silme POST /v1/messages/delete ile yapılır.
     all_methods = {m.lower() for ops in paths.values() if isinstance(ops, dict) for m in ops}
-    assert "delete" not in all_methods, f"OpenAPI'de DELETE metodu olmamalı (silme yok): {sorted(all_methods)}"
+    assert "delete" not in all_methods, f"OpenAPI'de HTTP DELETE metodu olmamalı: {sorted(all_methods)}"
     # Feature path'leri: beklenen metotlar + güvenlik gereksinimi (auth zorunlu).
     for path, methods in FEATURE_METHODS.items():
         ops = paths[path]
@@ -702,17 +738,24 @@ def test_openapi_has_24_paths_with_topic_and_feature_paths(http):
         )
         for method in methods:
             assert "security" in ops[method], f"{method.upper()} {path}: güvenlik gereksinimi yok"
+    # Mevcut path'lere eklenen metotlar da korunur ve güvenlik ister.
+    assert set(paths["/v1/accounts"]) == {"get", "post"}
+    assert "security" in paths["/v1/accounts"]["post"]
+    assert set(paths[TOPIC_LIST_PATH]) == {"get", "post"}
+    assert set(paths[TOPIC_DETAIL_PATH]) == {"get", "patch"}
+    for path in TOPIC_PATHS:
+        for method in paths[path]:
+            assert "security" in paths[path][method], f"{method.upper()} {path}: güvenlik gereksinimi yok"
+    # Mesaj silme POST ucu vardır; ayrı HTTP DELETE operasyonu yoktur.
+    assert "post" in paths["/v1/messages/delete"]
+    assert "security" in paths["/v1/messages/delete"]["post"]
     # SSE yanıtı `text/event-stream` olarak belgelenmiş olmalı (CONTRACT §16.3).
     sse_ok = paths["/v1/jobs/{job_id}/events"]["get"]["responses"].get("200", {})
     sse_content = sse_ok.get("content", {}) if isinstance(sse_ok, dict) else {}
     assert any("text/event-stream" in key for key in sse_content), (
         f"SSE 200 yanıtı text/event-stream içermeli: {sorted(sse_content)}"
     )
-    for path in TOPIC_PATHS:
-        ops = paths[path]
-        assert isinstance(ops, dict) and "get" in ops, f"{path}: GET yok"
-        assert set(ops) == {"get"}, f"{path} salt okunur olmalı (yalnız GET): {sorted(ops)}"
-        assert "security" in ops["get"], f"{path}: güvenlik gereksinimi yok"
+    assert "get" in paths[TOPIC_LIST_PATH] and "get" in paths[TOPIC_DETAIL_PATH]
 
     list_op = paths[TOPIC_LIST_PATH]["get"]
     list_params = {p["name"]: p for p in list_op.get("parameters", [])}

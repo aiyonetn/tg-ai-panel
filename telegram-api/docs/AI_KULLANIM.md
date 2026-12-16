@@ -8,9 +8,12 @@ Kısa özet: [llms.txt](../llms.txt).
 > **Tek cümle:** Yerel Telegram kullanıcı hesabınız için yüksek hızlı dosya
 > yükleme + mesaj/sohbet API'si; async job'lar, idempotency, dry-run hız testi
 > ve MCP araçları. Forum gruplarında salt okunur topic listeleme/okuma (§8);
-> **arama, mükerrer ön kontrol, indirme, iletme (forward), albüm/çoklu dosya (video + altyazı tek job; aynı sınıf tek grup, karışık sınıf ayrı ardışık mesajlar), webhook/SSE olayları, yanıt (reply)
-> ve medya meta verisi** (§8b) da vardır. **v0.1'de silme yoktur; web arayüzü
-> (panel) yoktur/kapsam dışıdır** — kullanım REST/OpenAPI + CLI + MCP'dir.
+> **arama, mükerrer ön kontrol, indirme, iletme (forward/toplu forward), albüm/çoklu dosya (video + altyazı tek job; aynı sınıf tek grup, karışık sınıf ayrı ardışık mesajlar), webhook/SSE olayları, yanıt (reply)
+> ve medya meta verisi** (§8b); **Wave 1: hesap ekleme/kaldırma + kod/2FA/QR login/logout/status, mesaj düzenleme/silme/reaction, sohbet yönetimi (join/leave/participants/invite/pin + forum konu create/edit), toplu forward (`POST /v1/forward/bulk`)** (§8c)
+> da vardır. HTTP `DELETE` metodu yoktur; **mesaj silme yalnız açık kullanıcı
+> isteğiyle `POST /v1/messages/delete` ile ve geri alınamaz** (test/otomasyon
+> kendi kendine silmez). **Web arayüzü (panel) yoktur/kapsam dışıdır** —
+> kullanım REST/OpenAPI + CLI + MCP'dir.
 
 ---
 
@@ -25,8 +28,9 @@ Kısa özet: [llms.txt](../llms.txt).
 | Anahtar kaynağı | `telegram-api/.env` içindeki `TGAPI_API_KEY` (asla loga/yazışmaya yazma) |
 | Varsayılan hesap | `test` (test hesabı, DC4, non-premium) |
 | Şema | `GET /openapi.json` veya [docs/openapi.json](openapi.json) |
-| Forum/topic uçları | `GET /v1/chats/{chat}/topics`, `GET /v1/chats/{chat}/topics/{topic_id}`, `GET /v1/messages?topic=ID` (salt okunur); `topic` gövde alanı ile konuya gönderim — §8 |
-| Yeni uçlar (bu batch) | `GET /v1/search` (arama), `POST /v1/uploads/precheck` + `uploads` `precheck:true`, `POST /v1/downloads`, `POST /v1/forward` (iletme), `POST /v1/albums` (albüm/çoklu dosya; 1..10 öğe tek job; aynı sınıf tek Telegram grubu, karışık sınıf video + altyazı ayrı ardışık mesajlar), `GET /v1/jobs/{id}/events` (SSE), `/v1/webhooks*` (webhook kaydı/liste/patch/test/deliveries), `reply_to_message_id` (mesaj/upload), `duration`/`width`/`height` + `file_sha256` — §8b |
+| Forum/topic uçları | `GET /v1/chats/{chat}/topics`, `GET /v1/chats/{chat}/topics/{topic_id}`, `GET /v1/messages?topic=ID` (salt okunur); `POST /v1/chats/{chat}/topics` + `PATCH /v1/chats/{chat}/topics/{topic_id}` (forum yönetimi); `topic` gövde alanı ile konuya gönderim — §8, §8c |
+| Yeni uçlar (önceki batch, tarihsel) | `GET /v1/search` (arama), `POST /v1/uploads/precheck` + `uploads` `precheck:true`, `POST /v1/downloads`, `POST /v1/forward` (iletme), `POST /v1/albums` (albüm/çoklu dosya; 1..10 öğe tek job; aynı sınıf tek Telegram grubu, karışık sınıf video + altyazı ayrı ardışık mesajlar), `GET /v1/jobs/{id}/events` (SSE), `/v1/webhooks*` (webhook kaydı/liste/patch/test/deliveries), `reply_to_message_id` (mesaj/upload), `duration`/`width`/`height` + `file_sha256` — §8b |
+| Wave 1 uçları | `POST /v1/accounts`, `POST /v1/accounts/{account}/remove`, `GET .../status`, `POST .../login/send-code`, `POST .../login/verify`, `POST .../login/qr/start`, `GET .../login/qr/{login_id}`, `POST .../logout`; `POST /v1/messages/{edit,delete,react}`; `POST /v1/chats/{join,leave}`, `GET /v1/chats/{chat}/participants`, `POST /v1/chats/{chat}/{invite,pin}`, forum konu POST/PATCH; `POST /v1/forward/bulk` — §8c; şema: **40 yol / 46 işlem** |
 | İstemciler | `clients.tgapi_client` (`python -m clients.tgapi_client`; CLI/Python, `search`, `precheck`, `download`, `forward`, `album`, `webhook`, `events` dahil), `clients.tgapi_mcp` (`python -m clients.tgapi_mcp`; **14 araç**; webhook MCP aracı yok) |
 | Örnekler | [examples/curl/curl_examples.sh](../examples/curl/curl_examples.sh), [examples/python/python_client_demo.py](../examples/python/python_client_demo.py), [examples/mcp/mcp_test.py](../examples/mcp/mcp_test.py), [examples/webhook/webhook_receiver.py](../examples/webhook/webhook_receiver.py) |
 | Web arayüzü | **Yok / kapsam dışı** (ürün adı TG AI Panel kalır; tarayıcıdan yükleme yok) |
@@ -56,8 +60,12 @@ tek başına yeterli değildir; **`ok` ve `error.code` alanlarını kontrol edin
 
 ## 2. Altın kurallar (ihlal etmeyin)
 
-1. **Silme yoktur.** v0.1'de silme ucu/metodu yoktur; `delete_messages` veya
-   benzeri bir çağrı denemeyin. Test mesajları Kaydedilenler'de kalabilir.
+1. **HTTP `DELETE` yoktur; mesaj silme bilinçli ve geri alınamazdır.** Telegram
+   mesaj silme yalnız açık kullanıcı isteğiyle `POST /v1/messages/delete`
+   (`{target, message_id, revoke?:true}`) ile yapılır; kanal/süper grupta
+   Telethon `revoke` semantiği geçerlidir. Test/otomasyon kendi kendine mesaj
+   silmez; test mesajları Kaydedilenler'de kalabilir. Webhook silme ucu yoktur
+   (`PATCH {"enabled":false}`).
 2. **Testte yalnızca `test` hesabı** (`"account": "test"` veya varsayılan)
    kullanılır. `a` hesabı ana hesaptır; test/otomasyon için kullanmayın.
 3. **Gerçek gönderim yalnızca `me` (Kaydedilenler) hedefine** yapılır; kullanıcı
@@ -83,15 +91,18 @@ tek başına yeterli değildir; **`ok` ve `error.code` alanlarını kontrol edin
 10. **İşin kendi hatası ≠ API hatası:** HTTP çağrısı başarılı olsa bile job
     `failed`/`canceled` olabilir. Her zaman job'ın `status` ve `error` alanına
     bakın.
-11. **Forum (topic) uçları salt okunurdur:** `topics`, `topics/{id}` ve
-    `messages?topic=` yalnızca okur; gruplara test mesajı **GÖNDERMEYİN**
-    (gönderim yalnızca `me` hedefine; `topic` gönderim örnekleri gerçek
-    kullanım içindir). Topic ID = mesajlardaki `reply_to`; liste üyeliğe/izne
-    bağlıdır; `a` hesabıyla test yapılmamıştır. Ayrıntı: §8.
-12. **Arama, precheck ve indirme salt okunurdur:** `GET /v1/search`,
-    `POST /v1/uploads/precheck`, `POST /v1/downloads` mesaj göndermez/silmez;
-    gruplarda okuma amaçlı kullanılabilir. İndirme yalnızca yerel `/tmp`
-    altına yazar; Telegram'dan silme yoktur. Ayrıntı: §8b.
+11. **Forum (topic) GET uçları salt okunurdur:** `GET .../topics`,
+    `GET .../topics/{id}` ve `GET /v1/messages?topic=` yalnızca okur; gruplara
+    test mesajı **GÖNDERMEYİN** (gönderim yalnızca `me` hedefine; `topic`
+    gönderim örnekleri gerçek kullanım içindir). Wave 1'de `POST .../topics`
+    (oluştur) ve `PATCH .../topics/{id}` (başlık/kapalı) forum yönetimi
+    uçlarıdır; yalnız gerçek kullanımda. Topic ID = mesajlardaki `reply_to`;
+    liste üyeliğe/izne bağlıdır; `a` hesabıyla test yapılmamıştır. Ayrıntı: §8, §8c.
+12. **Arama, precheck, indirme ve topic GET'leri salt okunurdur:** `GET
+    /v1/search`, `POST /v1/uploads/precheck`, `POST /v1/downloads` ve topic
+    GET'leri mesaj göndermez/silmez; gruplarda okuma amaçlı kullanılabilir.
+    İndirme yalnızca yerel `/tmp` altına yazar. API'de Telegram'dan silme
+    yalnız bilinçli `POST /v1/messages/delete` çağrısıyla yapılır. Ayrıntı: §8b.
 13. **Mükerrer göndermeden önce `precheck`:** aynı bölümü/dosyayı ikinci kez
     yüklememek için `POST /v1/uploads/precheck` (salt okunur) veya
     `upload`/`tg_upload_file` `precheck:true` kullanın. Eşleşme varsa
@@ -118,8 +129,12 @@ tek başına yeterli değildir; **`ok` ve `error.code` alanlarını kontrol edin
     ama mesaj **senin hesabından forward** olarak görünür;
     `drop_media_captions` yalnız `hide_author=true` ile kullanılır; korunan
     içerik (`noforwards`) iletilemez → `FORWARD_NOT_ALLOWED` (`retryable=false`;
-    yeniden denemeyin). Tek mesaj iletilir (forward albüm/çoklu mesaj
-    desteklemez; çoklu dosya için `POST /v1/albums` — 4c). Ayrıntı: §8b.
+    yeniden denemeyin). `POST /v1/forward` tek mesaj, `POST /v1/forward/bulk`
+    tek istekte 1..50 öğe iletir (öğe başına `kind=forward` job; atomik
+    preflight; öğe override'ları `hide_author`/`drop_media_captions`/`topic`;
+    tümü replay ise 200 + `X-Idempotent-Replay`, aksi 202 `{jobs,count}`);
+    albüm medya grubu forward'ı desteklemez (çoklu dosya için `POST /v1/albums`
+    — 4c). Ayrıntı: §8b, §8c.
 18. **Albüm tek job'dır (çoklu dosya):** `POST /v1/albums` 1..10 dosyayı tek
     job'da gönderir; Telegram `sendMultiMedia` **farklı medya sınıflarını aynı
     grupta kabul etmez** (`400 MEDIA_INVALID`). Aynı sınıf öğeler (tümü video
@@ -138,6 +153,30 @@ tek başına yeterli değildir; **`ok` ve `error.code` alanlarını kontrol edin
     → çift mesaj riski (dedupe yok).** Koşular arasında iptal önceki koşuların
     gönderilmiş mesajlarını geri alamaz. Testte hedef yalnızca `me`; canlı albüm
     testi 1–2 küçük albüm (2–4 yeni `me` mesajı) ile sınırlıdır. Ayrıntı: §8b.
+19. **Hesap/oturum yönetimi güvenlik sınırlarına uyar:** `POST /v1/accounts`
+    yeni session'ı yalnız `<data_dir>/sessions/` altına yazar, `api_hash`
+    yanıtta dönmez; default hesap kaldırılamaz (`409 ACCOUNT_DEFAULT`); yeni
+    hesabın login akışı `send-code` (30 sn cooldown; `phone_code_hash` yanıtta
+    **dönmez**) → `verify` (`code`, gerekirse `password`; pending TTL 600 sn,
+    ≤5 deneme) veya `qr/start` + `qr/{login_id}` (pending TTL 300 sn) → gerekirse
+    `logout`. Aynı `data_dir` için tek süreç (`SERVER_ALREADY_RUNNING`), session
+    başına tek süreç (`SESSION_LOCKED`); kaldırma temizliği sürerken aynı id ile
+    yeniden ekleme `ACCOUNT_BUSY` (aynı hesabı temizlik sırasında tekrar kaldırma
+    `ACCOUNT_UNKNOWN`). Ayrıntı: §8c.
+20. **Mesaj eylemleri senkrondur (200):** `POST /v1/messages/edit` (aynı metin
+    idempotent başarı; parse hatası 422), `POST /v1/messages/delete` (`revoke`
+    vars. true; **geri alınamaz**; HTTP `DELETE` yok), `POST /v1/messages/react`
+    (RGI emoji doğrulaması; `emoji:null`/boş reaction'ı temizler). `message_id`
+    1..2147483647 dışı RPC'siz 404 `MESSAGE_NOT_FOUND`. Ayrıntı: §8c.
+21. **Sohbet yönetimi:** join/leave/participants/invite/pin ve forum konu
+    create/edit gerçek Telegram işlemleridir; testte gruplara yazma yapmayın.
+    `me`/`self` hedefi admin uçlarında desteklenmez → `400 TARGET_INVALID`;
+    kullanıcı hedefi join/leave/participants için de `400 TARGET_INVALID`.
+    Ayrıntı: §8c.
+22. **Toplu forward atomik preflight yapar:** `POST /v1/forward/bulk` 1..50
+    öğe; herhangi bir öğe doğrulama/idempotency hatasında hiç job oluşmaz.
+    Öğe override'ları batch değerlerini ezer; etkin `drop_media_captions=true`
+    için etkin `hide_author=true` şart. Testte yalnız `me` hedefi. Ayrıntı: §8c.
 
 ---
 
@@ -261,7 +300,8 @@ Kontrol listesi:
   `verification.topic_warning` alanına bakın (iş yine `done` olabilir).
 - Mesaj gerçekten gitti mi? `GET /v1/messages?chat=me&limit=5` (MCP:
   `tg_get_messages {"chat": "me", "limit": 5}`) ile `message_id`/caption'ı
-  kontrol edin. **Doğrulama için silme yapmayın.**
+  kontrol edin. **Doğrulama için mesaj silmeyin.** (HTTP `DELETE` yok; mesaj
+  silme yalnız açık kullanıcı isteğiyle `POST /v1/messages/delete`, geri alınamaz.)
 - `send_message` sonucu: `{"message_id": ..., "chat_id": ..., "topic": null,
   "date": "ISO", "reply_to": ...}`.
 
@@ -345,6 +385,17 @@ POST ───► │ queued  │ ─────────────► │
 | `FILE_NOT_FOUND` | 400 | false | Yol yok. Dosyanın var olduğunu ve sunucuyla aynı makinede olduğunu doğrulayın. |
 | `ACCOUNT_UNKNOWN` | 404 | false | Hesap ID'si tanımlı değil. `GET /v1/accounts` ile kontrol edin. |
 | `ACCOUNT_NOT_AUTHORIZED` | 409/401 | false | Session geçersiz/yetkisiz. Yapılandırma sorunu; kullanıcıya bildirin. |
+| `ACCOUNT_EXISTS` | 409 | false | Aynı hesap id'si zaten var (`POST /v1/accounts`). |
+| `ACCOUNT_DEFAULT` | 409 | false | Default hesap kaldırılamaz; önce `default_account` değiştirin. |
+| `ACCOUNT_BUSY` | 409 | **true** | Hesap kaldırma temizliği sürerken aynı id ile yeniden **ekleme**; kısa süre sonra tekrar deneyin (aynı hesabı tekrar kaldırma `404 ACCOUNT_UNKNOWN`). |
+| `SESSION_LOCKED` | 409 | false | Aynı session başka süreçte açık. |
+| `LOGIN_FAILED` | 400 | false | Login/2FA başarısız; `details.reason` (`code_expired`/`too_many_attempts`). |
+| `PASSWORD_REQUIRED` | 400 | false | 2FA hesabı; `verify` gövdesine `password` ekleyin. |
+| `RATE_LIMITED` | 429 | **true** | Login cooldown/backoff; `details.retry_after_s` kadar bekleyin. |
+| `CHAT_NOT_FOUND` | 404 | false | Admin uçlarında sohbet/kanal bulunamadı. |
+| `CHAT_WRITE_FORBIDDEN` | 403 | false | Sohbete yazma/işlem izni yok. |
+| `MESSAGE_ID_INVALID` | 400 | false | Telegram mesaj ID'sini reddetti (edit/delete). |
+| `MESSAGE_ACTION_FAILED` | 502 | **true** | Mesaj eyleminde sınıflandırılmamış RPC/bağlantı hatası. |
 | `FILE_TOO_LARGE` | 400 | false | `part_count > max_parts` (2 GiB / 4 GiB). Dosyayı bölün; `dry_run` ile sınırı aşmayın. |
 | `IDEMPOTENCY_CONFLICT` | 409 | false | Aynı anahtar farklı gövdeyle kullanılmış. Yeni anahtar üretin veya isteği aynen tekrarlayın. |
 | `JOB_NOT_CANCELABLE` | 409 | false | Job zaten terminal. Güncel durumu `GET /v1/jobs/{id}` ile okuyun. |
@@ -408,8 +459,9 @@ curl -s -X POST "$BASE/v1/messages" -H "$KEY_HDR" -H 'Content-Type: application/
   -d "{\"account\":\"test\",\"target\":\"me\",\"text\":\"TGAPI AI mesaj $TOKEN\",\"idempotency_key\":\"ai-mesaj-$TOKEN\"}" | jq .
 ```
 
-Dosyayı işiniz bitince `rm -f "$FILE"` ile silebilirsiniz (API'de silme yok;
-yerel geçici dosya temizliği sizin sorumluluğunuzdur).
+Dosyayı işiniz bitince `rm -f "$FILE"` ile silebilirsiniz (yerel geçici dosya
+temizliği sizin sorumluluğunuzdur; Telegram mesaj silme yalnız bilinçli
+`POST /v1/messages/delete` ile ve geri alınamaz).
 
 ### Python (`clients.tgapi_client`)
 
@@ -462,7 +514,8 @@ chat çöz (GET /v1/chats/{chat} → is_forum) ──► topics listele/ara
 > **GÖNDERİLMEZ**. Test forum grupları: `-1003930719892` (Regular Show;
 > 9 öğe = General + 8 sezon, `count=8`) ve `-1004499591562` (Adventure Time;
 > 13 öğe, `count=12`). `-1004394009245` forum değildir → `NOT_A_FORUM`.
-> `a` hesabı kullanılmaz; silme yoktur.
+> `a` hesabı kullanılmaz; HTTP `DELETE` yoktur ve bu testler mesaj silmez
+> (silme yalnız bilinçli `POST /v1/messages/delete`, geri alınamaz).
 
 ### 1) Sohbeti çöz ve forum olduğunu doğrula
 
@@ -562,19 +615,24 @@ Sonuç doğrulaması: `result.topic` verilen ID, `result.verification.topic_ok`
 
 - **Gruplara test mesajı göndermeyin**; gerçek gönderim yalnızca `me` hedefine.
   `topic` gönderim örnekleri sadece gerçek kullanım içindir.
-- **Silme yok** (v0.1); konu silme/kilitleme/düzenleme ucu da yoktur.
+- **HTTP `DELETE` yok; bu topic GET akışı silme yapmaz.** Mesaj silme yalnız
+  bilinçli `POST /v1/messages/delete` (geri alınamaz). Wave 1'de konu oluşturma
+  (`POST .../topics`) ve güncelleme (`PATCH .../topics/{id}` — başlık/kapalı)
+  vardır; konu silme ucu yoktur. Ayrıntı: §8c.
 - **`a` hesabı yok**: topic testleri yalnızca `test` hesabıyla salt okunurdur.
 - Konu listesi **üyeliğe/izne bağlıdır**; erişilemeyen grupta uygun hata döner.
-- Topic uçları **salt okunurdur**: `topics`, `topics/{id}`, `messages?topic=`
-  mesaj göndermez/silmez.
+- Topic GET uçları **salt okunurdur**: `GET .../topics`, `GET .../topics/{id}`,
+  `GET /v1/messages?topic=` mesaj göndermez/silmez (yazma uçları §8c).
 
 ---
 
 ## 8b. Yeni akışlar (bu batch): arama, precheck, indirme, iletme (forward), albüm/çoklu dosya, webhook/SSE, yanıt, medya
 
 Bu bölümdeki tüm uçlar v0.1.0 içinde geriye dönük uyumludur (yeni alanlar +
-yeni uçlar). Kural aynı: **silme yok, gruplara test mesajı yok, `a` hesabı yok,
-testte `test` hesabı + `me` hedefi, web arayüzü yok.** Yeni hata kodları:
+yeni uçlar). Kural aynı: **HTTP `DELETE` yok (mesaj silme yalnız bilinçli
+`POST /v1/messages/delete`, geri alınamaz; bu akışlar kendi kendine silmez),
+gruplara test mesajı yok, `a` hesabı yok, testte `test` hesabı + `me` hedefi,
+web arayüzü yok.** Yeni hata kodları:
 `DUPLICATE_UPLOAD` (409), `NO_MEDIA`, `LINK_INVALID`, `DEST_INVALID`
 (400/ job failed), `DOWNLOAD_FAILED` (502, retryable), `FORWARD_FAILED` (502,
 retryable), `FORWARD_NOT_ALLOWED` (403, retryable=false; genelde job `failed`).
@@ -751,10 +809,11 @@ curl -s -X POST "$B/v1/downloads" -H "X-API-Key: $TGAPI_API_KEY" \
   yok/çift → 422; `dest_dir` mevcut dosya → `400 DEST_INVALID`, izin dışı →
   `403 PATH_NOT_ALLOWED`; güvenli olmayan `filename` → `422 VALIDATION_ERROR`;
   mesaj yoksa job `failed` + `MESSAGE_NOT_FOUND` (404 eşdeğeri).
-- **Yapmayın:** Telegram'dan silme denemeyin (yok); indirilen dosyayı hedef
-  dışına taşıyıp mevcut dosyaları ezmeyin; büyük grup videosunu test için
-  indiriyorsanız `/tmp`'de tutup işiniz bitince yerel olarak silin; gruplara
-  mesaj göndermeyin.
+- **Yapmayın:** indirme için Telegram'dan silme çağırmayın (indirme silmez;
+  mesaj silme yalnız bilinçli `POST /v1/messages/delete` ve geri alınamaz);
+  indirilen dosyayı hedef dışına taşıyıp mevcut dosyaları ezmeyin; büyük grup
+  videosunu test için indiriyorsanız `/tmp`'de tutup işiniz bitince yerel olarak
+  silin; gruplara mesaj göndermeyin.
 
 ### 4b) İletme / forward (`POST /v1/forward`, `kind=forward`)
 
@@ -817,7 +876,8 @@ curl -s -X POST "$B/v1/forward" -H "X-API-Key: $TGAPI_API_KEY" \
   `hide_author`'sız göndermeyin; `FORWARD_NOT_ALLOWED` sonrası aynı isteği
   tekrar tekrar denemeyin; `hide_author`'ın göndereni tamamen yok edeceğini
   sanmayın (mesaj senin hesabından forward olarak görünür); albüm/çoklu mesaj
-  beklemeyin (forward tek mesajdır; çoklu dosya için `POST /v1/albums` — 4c).
+  beklemeyin (`POST /v1/forward` tek mesaj, `POST /v1/forward/bulk` 1..50 öğe;
+  albüm medya grubu forward'ı yok; çoklu dosya için `POST /v1/albums` — 4c).
 
 ### 4c) Albüm / çoklu dosya (`POST /v1/albums`, `kind=album`)
 
@@ -928,7 +988,8 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/jobs/JOB_ID/wait?timeout_seconds=1
   yalnızca başarılı (`done`) job'da vardır; `failed`/`canceled` job'da `result`
   yoktur (`null`). Retry öncesi kısmi gönderimde hangi mesajların gittiğini
   `GET /v1/messages?chat=me` ile kontrol edin. `cancel_event` koşular arasında
-  tetiklenirse önceki koşuların gönderilmiş mesajları da geri alınamaz (silme yok).
+  tetiklenirse önceki koşuların gönderilmiş mesajları da geri alınamaz
+  (iptal mesaj silmez; mesaj silme yalnız bilinçli `POST /v1/messages/delete`).
 - CLI: `python -m clients.tgapi_client album --file "/tmp/bolum.mp4::🎬 Bölüm 1" --file
   /tmp/bolum.srt --target me --wait` (`--file` tekrarlı; değer `yol` veya
   `yol::caption`, caption içinde `::` yok; `--topic`, `--reply-to`, `--silent`,
@@ -999,6 +1060,171 @@ geçerlidir: `UPLOAD_FAILED` (502, retryable — `sendMultiMedia` RPC),
 `VIDEO_METADATA_FAILED`, `MESSAGE_NOT_FOUND` (job `failed`; yanıt hedefi yok,
 mesaj gitmez), `TARGET_INVALID`,
 `ACCOUNT_UNKNOWN`, `IDEMPOTENCY_CONFLICT`, `VALIDATION_ERROR`.
+
+---
+
+## 8c. Wave 1 akışları: hesap oturumu, mesaj eylemleri, sohbet yönetimi, toplu forward
+
+Ayrıntılı sözleşme: [CONTRACT.md §20–§24](../CONTRACT.md). Tümü mevcut auth
+(`X-API-Key`/Bearer) ve ortak zarf ile çalışır. **HTTP `DELETE` yoktur**;
+mesaj silme `POST /v1/messages/delete` ile istemli ve geri alınamaz.
+
+### 1) Hesap ekleme / kaldırma / durum
+
+```bash
+# Yeni hesap ekle (201): session verilmezse <data_dir>/sessions/<id> kullanılır
+curl -s -X POST "$B/v1/accounts" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"id":"yedek","label":"Yedek hesap"}' | jq .
+# Canlı durum (bilinmeyen hesapta da 200; 500 üretmez)
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/accounts/yedek/status" | jq .
+# Kaldır (default hesap 409 ACCOUNT_DEFAULT; delete_session yalnız yönetilen .session dosyasını siler)
+curl -s -X POST "$B/v1/accounts/yedek/remove" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' -d '{"delete_session":false}' | jq .
+```
+
+- `POST /v1/accounts` gövdesi: `id` (1..64, `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`),
+  `label?`, `session?` (mutlak, yalnız `<data_dir>/sessions` altında; symlink/
+  kök dışı `PATH_NOT_ALLOWED`), `api_id?`, `api_hash?` (**yanıtta dönmez**).
+  Var olan id `409 ACCOUNT_EXISTS`; kaldırma temizliği sürerken aynı id ile
+  yeniden ekleme `409 ACCOUNT_BUSY` (aynı hesabı temizlik sırasında tekrar
+  kaldırma `404 ACCOUNT_UNKNOWN`). `accounts.json` kilitle + atomik yazılır.
+- **Default hesap kaldırılamaz** (`409 ACCOUNT_DEFAULT`).
+- `status` yanıtı: `{account,configured,default,session_exists,authorized,connected?,reason?,locked?,retry_after_s?}`.
+
+### 2) Kod / 2FA login ve QR login
+
+```bash
+# 1) Kod gönder: yanıt yalnız {account}; phone_code_hash ve telefon DÖNMEZ
+curl -s -X POST "$B/v1/accounts/yedek/login/send-code" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' -d '{"phone":"+90555..."}' | jq .
+# 2) Kodu doğrula (2FA gerekiyorsa password ekleyin)
+curl -s -X POST "$B/v1/accounts/yedek/login/verify" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' -d '{"code":"12345","password":"..."}' | jq .
+# QR alternatifi: başlat → login_id ile durum sorgula
+curl -s -X POST "$B/v1/accounts/yedek/login/qr/start" -H "X-API-Key: $TGAPI_API_KEY" | jq .
+curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/accounts/yedek/login/qr/qr_..." | jq .
+# Logout: log_out + pending QR/kod temizliği + client/session kilidi kapanışı
+curl -s -X POST "$B/v1/accounts/yedek/logout" -H "X-API-Key: $TGAPI_API_KEY" | jq .
+```
+
+- `send-code`: 30 sn cooldown (`429 RATE_LIMITED`, `details.retry_after_s`);
+  başarısız deneme de cooldown başlatır; telefon yoksa 422.
+- `verify`: pending TTL **600 sn**, en çok **5** deneme (+ üstel backoff 1..8 sn,
+  erken deneme `429 RATE_LIMITED`), 2FA için `password` yoksa
+  `400 PASSWORD_REQUIRED`; başarı `{account,authorized:true,user}` (telefon/
+  şifre/hash dönmez). Telegram flood/slow-mode beklemeden `429 FLOOD_WAIT`.
+- QR: pending TTL **300 sn**, global en çok **16** pending; aynı hesabın yeni
+  `qr/start`'ı önceki pending'i iptal eder; durum `pending|authorized|expired|error`;
+  `url` yalnız pending, `user` yalnız authorized; bilinmeyen `login_id`
+  `404 NOT_FOUND`; 2FA gerektiren QR `error`.
+- `logout`: `log_out()` + bekleyen QR/kod/cooldown temizliği + session kilidi
+  bırakma; `AuthKeyUnregistered` idempotent başarı → `{account,logged_out:true}`.
+- Kilitler: aynı `data_dir` için ikinci süreç `SERVER_ALREADY_RUNNING`; aynı
+  session başka süreçte `SESSION_LOCKED`; hesap yaşam döngüsü hesap bazlı
+  `asyncio.Lock` ile serileştirilir.
+
+### 3) Mesaj eylemleri (senkron 200)
+
+```bash
+# Düzenle (aynı metin idempotent başarı; parse_mode html|md|null)
+curl -s -X POST "$B/v1/messages/edit" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"target":"me","message_id":483,"text":"Güncellenmiş metin"}' | jq .
+# Reaction ekle (RGI emoji) veya temizle (emoji:null / "")
+curl -s -X POST "$B/v1/messages/react" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' -d '{"target":"me","message_id":483,"emoji":"👍"}' | jq .
+curl -s -X POST "$B/v1/messages/react" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' -d '{"target":"me","message_id":483,"emoji":null}' | jq .
+# Sil: DİKKAT — geri alınamaz; yalnız kendi test mesajınızda ve açık istekle
+curl -s -X POST "$B/v1/messages/delete" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"target":"me","message_id":483,"revoke":true}' | jq .
+```
+
+- `edit`: `text` 1..4096; aynı metin (`MessageNotModifiedError`) başarı;
+  geçersiz HTML/Markdown 422; yazar değilseniz 403 `FORBIDDEN`; yazma izni yok
+  403 `CHAT_WRITE_FORBIDDEN`; yanıt `{account,chat,message_id,edited:true}`.
+- `delete`: `revoke` varsayılan `true` (tüm katılımcılardan), `false` yalnız
+  kendi tarafından; kanal/süper grupta Telethon `revoke` semantiği; **geri
+  alınamaz**; yanıt `{account,chat,message_id,deleted:true,revoke}`.
+- `react`: emoji RGI doğrulaması (tek emoji, keycap, bayrak veya UTS #51 RGI
+  fully-qualified ZWJ; en çok 16 kod noktası; boşluk/kontrol yok); geçersizse
+  RPC'siz 422 `VALIDATION_ERROR` (`details.field="emoji"`); `emoji:null`/boş
+  reaction'ı temizler (`reacted:false`); yanıt `{account,chat,message_id,reacted,emoji}`.
+- `message_id` 1..2147483647 dışı tüm eylemlerde RPC'siz 404
+  `MESSAGE_NOT_FOUND`; HTTP `DELETE` metodu yoktur.
+
+### 4) Sohbet yönetimi
+
+```bash
+# Davet linkiyle / @kullanıcıadı ile katıl
+curl -s -X POST "$B/v1/chats/join" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' -d '{"chat":"https://t.me/+InviteHash"}' | jq .
+# Katılımcılar (limit 1..200 vars. 50; search başlık/kullanıcıadı)
+curl -s -H "X-API-Key: $TGAPI_API_KEY" \
+  "$B/v1/chats/-1003930719892/participants?limit=50&search=ali" | jq .
+# Davet linki / pin / ayrıl / forum konu oluştur-güncelle
+curl -s -X POST "$B/v1/chats/-1003930719892/invite" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' -d '{"expire_seconds":86400,"usage_limit":10}' | jq .
+curl -s -X POST "$B/v1/chats/-1003930719892/pin" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' -d '{"message_id":180,"unpin":false}' | jq .
+curl -s -X POST "$B/v1/chats/-1003930719892/topics" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' -d '{"title":"Duyurular"}' | jq .
+curl -s -X PATCH "$B/v1/chats/-1003930719892/topics/180" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' -d '{"closed":true}' | jq .
+```
+
+- `join`: davet linki (`t.me/+hash`, `telegram.me/joinchat/hash`,
+  `tg://join?invite=hash`, `+hash`) → `ImportChatInvite` (zaten üyeyse
+  `joined:true, chat:null`); diğer hedefler yalnız kanal/süper grup →
+  `JoinChannel`; legacy `Chat`/kullanıcı → `400 TARGET_INVALID`; geçersiz/
+  süresi dolmuş davet `400 TARGET_INVALID`.
+- `leave`: legacy `Chat` → `DeleteChatUser(InputUserSelf)`; `Channel` →
+  `LeaveChannel`; yanıt `{left:true,chat}`.
+- `participants`: `limit` 1..200 (vars. 50; aralık dışı → 422 `VALIDATION_ERROR`), `search?`;
+  kanal/süper grup `GetParticipantsRequest` + `ChannelParticipantsSearch`;
+  legacy grup `GetFullChat` + yerel `casefold` filtre/dilim; yanıt
+  `{participants:[{id,username,first_name,last_name,bot,admin}],count,total}`.
+- `invite`: `expire_seconds?` 1..31536000, `usage_limit?` 1..1000000,
+  `request_needed?` false; yanıt `{invite_link,expire_date?,usage_limit?,request_needed}`
+  (varsayılan süresiz).
+- `topics` POST: `title` 1..128 (trim sonrası boş olamaz), `icon_color?`
+  0..16777215, `icon_emoji_id?` >=1; forum değilse `400 NOT_A_FORUM`; yanıt
+  `TopicAdminItem` (`TopicItem` + `icon_emoji_id`). PATCH: `title?`/`closed?`
+  en az biri zorunlu (yoksa 422), `topic_id>=1`, bulunamazsa 404
+  `TOPIC_NOT_FOUND`.
+- `pin`: `message_id` 1..2147483647 dışı 404 `MESSAGE_NOT_FOUND`;
+  `UpdatePinnedMessageRequest(silent=True, unpin=…)`; yanıt `{chat,message_id,pinned}`.
+- **`me`/`self` hedefi admin uçlarında desteklenmez → `400 TARGET_INVALID`**
+  (RPC'siz); kullanıcı hedefi join/leave/participants için de `400 TARGET_INVALID`.
+  Hata eşlemesi: yazma izni yok 403 `CHAT_WRITE_FORBIDDEN`; admin/izin 403
+  `FORBIDDEN`; peer yok 404 `CHAT_NOT_FOUND`.
+
+### 5) Toplu forward (`POST /v1/forward/bulk`)
+
+```bash
+curl -s -X POST "$B/v1/forward/bulk" -H "X-API-Key: $TGAPI_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"target":"me","messages":[
+        {"message_link":"https://t.me/c/3930719892/256","idempotency_key":"batch-1"},
+        {"chat":"me","message_id":480,"hide_author":true,"drop_media_captions":true,"topic":5}
+      ]}' | jq .
+```
+
+- `messages` **1..50** öğe; her öğe `message_link?` VEYA `chat?` + `message_id?`
+  (tekil forward kaynak kuralları), öğe `idempotency_key?` (1..128) ve öğe
+  override'ları `hide_author?`, `drop_media_captions?`, `topic?` (yoksa batch
+  değeri). Etkin `drop_media_captions=true` için etkin `hide_author=true` şart
+  (yoksa 422).
+- **Atomik preflight:** hesap, hedef normalize, tüm kaynaklar, mevcut DB
+  replay/çatışmaları ve batch içi aynı key farklı istek (`409 IDEMPOTENCY_CONFLICT`)
+  job oluşturulmadan denetlenir; hata → hiç job oluşmaz.
+- Tümü replay ise hedef çözülmez, **200** + `X-Idempotent-Replay: true`; aksi
+  hedef bir kez çözülür (geçersiz `400 TARGET_INVALID`) ve job'lar tek
+  transaction'da yazılır → **202** `data:{jobs:[Job...],count}` (her job
+  `kind="forward"`, tekil forward ile aynı request özeti/hash'i).
+- Testte hedef yalnız `me`; gruplara test iletmesi yapılmaz.
 
 ---
 
@@ -1101,8 +1327,10 @@ Sistem talimatı olarak kullanabileceğiniz kısa metin:
 
 > Sen TG AI Panel (yerel Telegram hesabı) araçlarını kullanan bir ajansın.
 > Önce `tg_health` ile sunucuyu doğrula. Testlerde yalnızca `test` hesabı ve
-> `me` (Kaydedilenler) hedefi kullan; başka sohbete mesaj gönderme. Silme yok;
-> silme denemesi yapma. Büyük dosyalarda önce `tg_upload_file(dry_run=true)`
+> `me` (Kaydedilenler) hedefi kullan; başka sohbete mesaj gönderme. HTTP
+> `DELETE` yok; mesaj silme yalnız açık kullanıcı isteğiyle
+> `POST /v1/messages/delete` (geri alınamaz); kendi başına silme yapma. Büyük
+> dosyalarda önce `tg_upload_file(dry_run=true)`
 > ile hızı ölç, sonra `target="me"` ve `idempotency_key` ile gerçek yüklemeyi
 > başlat ve `wait_seconds` ile bekle. Sonuçta `status`, `message_id`,
 > `verification.size_ok` ve `error` alanlarını kontrol et. Hata `retryable=true`
@@ -1178,16 +1406,24 @@ Sistem talimatı olarak kullanabileceğiniz kısa metin:
 | Albüm `422 VALIDATION_ERROR` | `items` 1..10 öğe olmalı, her öğede `file_path` bulunmalı, `dry_run` yoktur (bilinmeyen alan 422), `target` zorunlu; `--file`/`--target` eksik veya >10 öğe CLI'da çıkış 2'dir (HTTP isteği yok). |
 | Webhook `delivered:false` | Alıcı çalışmıyor/2xx dönmüyor olabilir. `examples/webhook/webhook_receiver.py --self-test`; `GET /v1/webhooks/{id}/deliveries` → `last_status_code`/`last_error`; `test` tek deneme atar, job olayları 3 deneme. |
 | Webhook imzası doğrulanmıyor | Ham gövde + secret ile `HMAC-SHA256`; `X-TGAI-Signature: sha256=<hex>`. JSON'u yeniden serialize etmeyin; secret yalnız create'te düz metin (kayıpsa `PATCH {"secret":"yeni-en-az-8-karakter"}`). |
-| Webhook silinmiyor / DELETE 405 | Tasarım: silme ucu yok; `PATCH {"enabled":false}` (kayıt listede kalır, teslimat gitmez). |
+| `ACCOUNT_DEFAULT` / `ACCOUNT_BUSY` / `ACCOUNT_EXISTS` | Default hesap kaldırılamaz (`ACCOUNT_DEFAULT`); kaldırma temizliği sürerken aynı id ile **yeniden ekleme** `ACCOUNT_BUSY` (retryable, kısa süre sonra tekrar deneyin; aynı hesabı tekrar kaldırma `ACCOUNT_UNKNOWN`); var olan id `ACCOUNT_EXISTS`. |
+| Login `RATE_LIMITED` / `PASSWORD_REQUIRED` / `LOGIN_FAILED` | `send-code` 30 sn cooldown (`details.retry_after_s`); `verify` hatalı denemede 1..8 sn backoff, 5 denemeden sonra pending temizlenir (`too_many_attempts`), 600 sn TTL (`code_expired`); 2FA hesabında `password` gönderin. `phone_code_hash` yanıtta dönmez. |
+| QR login `expired` / `error` | Pending TTL 300 sn, global 16; 2FA gerektiren hesapta QR `error` döner; `logout` bekleyen QR'ları iptal eder. |
+| `CHAT_NOT_FOUND` / `TARGET_INVALID` (admin) | Hedef çözülemedi → `CHAT_NOT_FOUND`; `me`/`self` veya kullanıcı hedefi join/leave/participants/admin uçlarında desteklenmez → `TARGET_INVALID` (RPC'siz); yazma izni yoksa `CHAT_WRITE_FORBIDDEN`/`FORBIDDEN`. |
+| `SERVER_ALREADY_RUNNING` / `SESSION_LOCKED` | Aynı `data_dir` için ikinci API süreci (`server.lock`) veya aynı session başka süreçte (`session-<sha>.lock`). Tek süreç bırakın; eski süreçleri kapatın. |
+| Webhook silinmiyor / DELETE 405 | Tasarım: webhook silme ucu yok; `PATCH {"enabled":false}` (kayıt listede kalır, teslimat gitmez). Mesaj silme ise `POST /v1/messages/delete` vardır (HTTP `DELETE` yok). |
 | SSE 401 / EventSource bağlanmıyor | SSE auth zorunlu; `EventSource` başlık gönderemez. `curl -N -H "X-API-Key: ..." -H 'Accept: text/event-stream'` veya `python -m clients.tgapi_client events JOB_ID`; anahtarı query'ye koymayın. |
 | SSE hemen kapanıyor / `event: timeout` | Job zaten terminal olabilir (hemen `job` + `end`) veya `timeout_seconds` doldu (`event: timeout`); job yoksa 404 JSON. `job_id`'yi `jobs`/`upload --json` ile doğrulayın. |
 | Arama boş/eksik | Global arama Telegram aramasına bağlı; forum konusu araması son 200 konu mesajında yerel filtre (eskiler görünmeyebilir); `chat`+`topic` ve `is_forum` doğru mu? |
 | `aes_backend` `pyaes`/`libssl` | `cryptg` yüklenmemiş; yavaş yol. Kurulum notu README'de. |
 
-**Yapmayın:** silme denemesi; `a` hesabını testte kullanma; `me` dışına test
-mesajı gönderme (forum gruplarına/`topic`'e dahil); 2 GiB üstü dosyayı
-zorlama; aynı `idempotency_key`'i farklı içerikle kullanma; API anahtarını
-paylaşma; sunucuyu 0.0.0.0'a açma.
+**Yapmayın:** HTTP `DELETE` denemesi (yok); kullanıcı açıkça istemeden
+`POST /v1/messages/delete` çağrısı (geri alınamaz); `a` hesabını testte
+kullanma; `me` dışına test mesajı gönderme (forum gruplarına/`topic`'e dahil);
+`me`/`self` hedefini admin uçlarında kullanma; 2 GiB üstü dosyayı zorlama;
+aynı `idempotency_key`'i farklı içerikle kullanma; login `send-code` yanıtında
+`phone_code_hash` bekleme (dönmez); API anahtarını paylaşma; sunucuyu
+`0.0.0.0`'a açma.
 
 ---
 
@@ -1195,7 +1431,7 @@ paylaşma; sunucuyu 0.0.0.0'a açma.
 
 - [README.md](../README.md) — kurulum, API tablosu, MCP kurulumu, sorun giderme
 - [llms.txt](../llms.txt) — AI için kısa özet + uç listesi
-- [docs/openapi.json](openapi.json) — OpenAPI 3 şeması (sunucudan alınmıştır)
+- [docs/openapi.json](openapi.json) — OpenAPI 3.1 şeması (güncel **40 yol / 46 işlem**; canlı `GET /openapi.json` ile birebir)
 - [examples/curl/curl_examples.sh](../examples/curl/curl_examples.sh) — güvenli + `--send`/`--download`/`--forward`/`--album`/`--sse`/`--webhook` örnekleri
 - [examples/python/python_client_demo.py](../examples/python/python_client_demo.py) — Python istemci demosu
 - [examples/webhook/webhook_receiver.py](../examples/webhook/webhook_receiver.py) — yerel webhook alıcısı (HMAC, retry, Stremio tetikleme örneği)

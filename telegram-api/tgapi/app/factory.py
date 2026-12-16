@@ -32,9 +32,12 @@ Telegram kullanıcı hesabı için yüksek hızlı dosya yükleme + mesaj/sohbet
 - **Kimlik doğrulama:** `/v1/health`, `/docs`, `/redoc`, `/openapi.json` dışındaki tüm uçlar
   `X-API-Key: <key>` veya `Authorization: Bearer <key>` ister.
 - **Zarf:** Başarılı yanıt `{ok:true, data, request_id}`; hata `{ok:false, error:{code,message,retryable,details?}, request_id}`.
-- **Async job modeli:** `POST /v1/uploads` ve `POST /v1/messages` 202 ile job döner
-  (`queued → running → uploading → sending → done/failed/canceled`); `GET /v1/jobs/{id}/wait` ile beklenir.
-- **Silme yoktur:** v0.1'de hiçbir silme ucu yoktur; `delete_messages` çağrılmaz.
+- **Async job modeli:** `POST /v1/uploads`, `/v1/messages`, `/v1/downloads`, `/v1/forward`,
+  `/v1/forward/bulk` ve `/v1/albums` 202 ile job döner
+  (`queued → running → uploading|downloading → sending → done/failed/canceled`); `GET /v1/jobs/{id}/wait` ile beklenir.
+- **Silme:** HTTP `DELETE` metodu/uçu yoktur; Telegram mesaj silme `POST /v1/messages/delete`
+  aksiyonu ile desteklenir (geri alınamaz; `revoke` semantiği: `true` tüm katılımcılardan,
+  `false` yalnız kendi tarafından; kanal/süper grupta Telethon `delete_messages` revoke davranışı).
 - **Güvenlik:** `file_path` mutlak olmalı ve `TGAPI_ALLOWED_ROOTS` altında bulunmalıdır
   (`resolve()` + symlink kontrolü). Yalnızca yerel dosya yolu kabul edilir.
 - **İdempotency:** `idempotency_key` kapsamı `(account, kind, key)`; aynı istek → mevcut job 200 +

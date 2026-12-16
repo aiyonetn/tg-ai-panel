@@ -3,13 +3,16 @@
 Bu dizin, TG AI Panel'yi güvenli biçimde denemek için çalıştırılabilir
 örnekler içerir. **Varsayılan çalıştırmalar hiçbir mesaj göndermez ve hiçbir
 şey silmez**; gerçek gönderim/indirme yapan adımlar açıkça işaretlidir ve
-yalnızca `me` (Kaydedilenler) hedefine yöneliktir. Web arayüzü (panel) yoktur;
+yalnızca `me` (Kaydedilenler) hedefine yöneliktir. API'de HTTP `DELETE` metodu
+yoktur; mesaj silme yalnız açık kullanıcı isteğiyle `POST /v1/messages/delete`
+(geri alınamaz) ile yapılır ve bu örnekler bilinçli olarak silme çağırmaz.
+Web arayüzü (panel) yoktur;
 kullanım REST/curl, CLI (`python -m clients.tgapi_client`), MCP (`python -m clients.tgapi_mcp`, paket: `clients/tgapi_mcp`) ve bu
 örnekler üzerindendir.
 
 | Dosya | Ne yapar | Gerçek gönderim? |
 |---|---|---|
-| [`curl_examples.sh`](curl/curl_examples.sh) | Sağlık, hesaplar, dry-run upload, job bekleme, idempotency, job listesi, sohbet/mesaj okuma, **forum konuları (topics)**, **arama (search)**, **medya bilgisi (duration/width/height)**, **mükerrer ön kontrol (precheck)**, **webhook kaydı/liste/patch (enabled:false; test ATILMAZ)**, hata zarfı örnekleri (**forward** ve **albüm** hata örnekleri dahil) | Varsayılan: **hayır** (yeni bölümler salt okunur). Opt-in: `--download` (me'deki mevcut küçük dosyayı `/tmp`'ye indirir; salt okuma, Telegram'dan silme yok), `--forward` (me'deki mevcut bir mesajı `me`'ye forward eder; **yeni mesaj oluşur**, Telegram'dan silme yok), `--album` (küçük video + `.srt` altyazıyı `me`'ye **tek albüm job'ı** olarak gönderir; video + `.srt` karışık medya sınıfı olduğundan ayrı ardışık mesajlar olur: `grouped=false`, `result.groups` iki tek-öğeli koşu; **yeni mesajlar oluşur**, Telegram'dan silme yok), `--sse` (dry-run job + `curl -N`), `--webhook` (webhook `test` + dry-run tetikleme; gerçek POST atar, alıcı gerekir), `--send` (küçük dosya + metin → `me`) |
+| [`curl_examples.sh`](curl/curl_examples.sh) | Sağlık, hesaplar, dry-run upload, job bekleme, idempotency, job listesi, sohbet/mesaj okuma, **forum konuları (topics)**, **arama (search)**, **medya bilgisi (duration/width/height)**, **mükerrer ön kontrol (precheck)**, **webhook kaydı/liste/patch (enabled:false; test ATILMAZ)**, hata zarfı örnekleri (**forward** ve **albüm** hata örnekleri dahil) | Varsayılan: **hayır** (yeni bölümler salt okunur). Opt-in: `--download` (me'deki mevcut küçük dosyayı `/tmp`'ye indirir; salt okuma, bu örnek Telegram'dan silme yapmaz), `--forward` (me'deki mevcut bir mesajı `me`'ye forward eder; **yeni mesaj oluşur**, bu örnek Telegram'dan silme yapmaz), `--album` (küçük video + `.srt` altyazıyı `me`'ye **tek albüm job'ı** olarak gönderir; video + `.srt` karışık medya sınıfı olduğundan ayrı ardışık mesajlar olur: `grouped=false`, `result.groups` iki tek-öğeli koşu; **yeni mesajlar oluşur**, bu örnek Telegram'dan silme yapmaz), `--sse` (dry-run job + `curl -N`), `--webhook` (webhook `test` + dry-run tetikleme; gerçek POST atar, alıcı gerekir), `--send` (küçük dosya + metin → `me`) |
 | [`python_client_demo.py`](python/python_client_demo.py) | `clients.tgapi_client` kullanımı: health, accounts, chats, messages, topics, **search**, **medya bilgisi**, **precheck**, **webhook listesi** (hepsi salt okunur); `--dry-run-mb N` ile hız ölçümü | Varsayılan: **hayır**. `--download-small` mevcut küçük dosyayı `/tmp`'ye indirir (salt okuma; çıkışta siler); `--send-small` küçük dosya + mesaj → `me` |
 | [`mcp_test.py`](mcp/mcp_test.py) | `python -m clients.tgapi_mcp` (`clients/tgapi_mcp`) stdio alt sürecini başlatıp MCP protokolünü test eder: `initialize` → `notifications/initialized` → `ping` → `tools/list` (**14 araç**) → `tg_health` → salt okunur topic okuma → **`tg_search`** (global + chat+topic; boş `q` hatası) → **`tg_precheck_upload`** (caption eşleşmesi + yanlış caption; `/tmp`'de geçici dosya) → **`tg_download` yalnız şema/istemci doğrulaması (çağrı YOK)** → **`tg_forward` yalnız şema/istemci doğrulaması (gerçek iletme YOK)** → **`tg_send_album` yalnız şema/istemci doğrulaması (gerçek albüm gönderimi YOK)** → hata yolları → varsayılan `protocolVersion` (**62 kontrol**) | **hayır** (salt okunur; gerçek upload/send/download/forward/album çağrısı yapmaz; `me`'ye/gruba mesaj göndermez) |
 | [`webhook_receiver.py`](webhook/webhook_receiver.py) | Yerel webhook alıcısı (`127.0.0.1:8765`): `X-TGAI-Signature: sha256=…` HMAC-SHA256 doğrulama (geçersizse 401), `job.done`/`job.failed`/`job.canceled`/`webhook.test` işleme, `--fail-first N` ile yeniden deneme demosu (1 sn/5 sn; 3 deneme), **Stremio indeks tetikleme örneği**, `--register` (webhook oluşturur, çıkışta `enabled:false`), `--self-test` (14 kontrol) | **hayır** (yalnızca alıcı; Telegram'a yazmaz/silmez). `--register` API'de webhook kaydı oluşturur/devre dışı bırakır (silme yok) |
@@ -51,9 +54,17 @@ kalır); `--webhook` verilmedikçe `test` ucu çağrılmaz.
 
 ## Yeni özellikler — salt okunur bölümler
 
-Aşağıdaki komutlar yalnızca **okur** (mesaj göndermez/silmez); test forum
-grupları `-1003930719892` (Regular Show) ve `-1004499591562` (Adventure Time);
-`me` forum değildir.
+Aşağıdaki komutlar yalnızca **okur** (mesaj göndermez/silmez; HTTP `DELETE`
+yoktur; mesaj silme yalnız bilinçli `POST /v1/messages/delete`, geri alınamaz);
+test forum grupları `-1003930719892` (Regular Show) ve `-1004499591562`
+(Adventure Time); `me` forum değildir.
+
+**Wave 1:** hesap ekleme/kaldırma/login/2FA/QR/logout/status, mesaj
+düzenle/sil/react, sohbet yönetimi (join/leave/participants/invite/pin + forum
+konu create/edit) ve toplu forward (`POST /v1/forward/bulk`) uçları da vardır;
+sözleşme [CONTRACT.md §20–§24](../CONTRACT.md), kullanım örnekleri
+[docs/AI_KULLANIM.md §8c](../docs/AI_KULLANIM.md). Bu betikler yıkıcı mesaj
+silme çağırmaz.
 
 ```bash
 cd /home/claudecodexsever/Projeler/3/telegram-api
@@ -162,9 +173,11 @@ sınırlar): [../README.md](../README.md#olaylar-webhook--sse). SSE'de
 > **Dikkat:** Aşağıdaki `--send` / `--send-small` adımları Kaydedilenler'e
 > (`me`) gerçekten küçük bir dosya ve kısa bir mesaj gönderir; `--download` /
 > `--download-small` ise `me`'deki **mevcut** küçük dosyayı `/tmp`'ye indirir
-> (Telegram'dan silme yok; geçici dizin çıkışta silinir). v0.1'de **silme
-> yoktur**; test mesajları Kaydedilenler'de kalır. Başka sohbete/kanala
-> göndermeyin; yalnızca `test` hesabı kullanılır; gruplara test mesajı yok.
+> (Telegram'dan silme yapılmaz; geçici dizin çıkışta silinir). API'de HTTP
+> `DELETE` yoktur; mesaj silme yalnız bilinçli `POST /v1/messages/delete` ile
+> ve geri alınamaz — bu örnekler silme çağırmaz, test mesajları
+> Kaydedilenler'de kalır. Başka sohbete/kanala göndermeyin; yalnızca `test`
+> hesabı kullanılır; gruplara test mesajı yok.
 
 ```bash
 cd /home/claudecodexsever/Projeler/3/telegram-api
@@ -188,7 +201,7 @@ $P -m clients.tgapi_client upload --path /tmp/kucuk.txt --target me --caption "y
   --reply-to 450 --precheck --wait
 
 # İletme (forward) — GERÇEK gönderim: me'deki mevcut mesajı me'ye forward eder
-# (içerik yeniden yüklenmez; yeni forward mesajı oluşur; Telegram'dan silme yok).
+# (içerik yeniden yüklenmez; yeni forward mesajı oluşur; bu örnek Telegram'dan silme yapmaz).
 # Kaynak için `messages --chat me --limit 5` ile var olan bir mesaj ID'si seçin.
 bash examples/curl/curl_examples.sh --forward
 $P -m clients.tgapi_client forward --chat me --message-id 480 --target me --wait
@@ -199,7 +212,7 @@ $P -m clients.tgapi_client forward --chat me --message-id 480 --target me \
 #   Korunan içerik (noforwards) → job failed FORWARD_NOT_ALLOWED (retryable=false).
 
 # Albüm (çoklu dosya) — GERÇEK gönderim (yalnızca me): video + .srt altyazı TEK job
-# (yeni mesajlar oluşur; Telegram'dan silme yok; 1..10 öğe; dry-run YOK).
+# (yeni mesajlar oluşur; bu örnek Telegram'dan silme yapmaz; 1..10 öğe; dry-run YOK).
 # Telegram farklı medya sınıflarını aynı grupta kabul etmez: video + .srt karışık
 # sınıf → ayrı ardışık mesajlar (grouped=false, grouped_id=null, result.groups
 # iki tek-öğeli koşu); yine tek job'dur (ikinci kuyruk beklemesi yok). Aynı sınıf
@@ -222,7 +235,7 @@ $P -m clients.tgapi_client album --file /tmp/a.txt --file "/tmp/b.txt::ikinci" -
 `--send` / `--send-small` verilmediğinde bu adımlar atlanır ve betikler
 "Gerçek gönderim yapılmadı" / "atlandı" notu yazar. `download` örneği büyük
 dosyayı indirirse `/tmp/tgapi_indirilenler` altındaki dosyayı işiniz bitince
-yerel olarak silin (Telegram'dan silme yok).
+yerel olarak silin (bu örnek Telegram'dan silme yapmaz).
 
 ## Sonrasında doğrulama
 
@@ -237,7 +250,9 @@ yerel olarak silin (Telegram'dan silme yok).
 
 - `curl_examples.sh --send` çıktısında `message_id`, `verification.size_ok: true`
   ve `send_message` sonucu `message_id` görünmelidir.
-- Doğrulama için **silme yapılmaz**; Kaydedilenler'deki mesajlar kalır.
+- Doğrulama için **silme yapılmaz** (örnekler bilinçli silmez; API'de mesaj
+  silme yalnız `POST /v1/messages/delete` ile ve geri alınamaz); Kaydedilenler'deki
+  mesajlar kalır.
 
 ## Sık sorunlar
 

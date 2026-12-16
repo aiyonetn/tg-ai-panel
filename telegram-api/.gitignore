@@ -8,6 +8,8 @@ config/telegram.env
 config/*.env
 config/accounts.json
 *.session
+*.session-*
+**/*.session-*
 __pycache__/
 *.pyc
 .pytest_cache/

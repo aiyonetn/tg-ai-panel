@@ -18,18 +18,39 @@ REQUIRED_GET_PATHS = [
     "/v1/health",
     "/v1/accounts",
     "/v1/accounts/{account}",
+    "/v1/accounts/{account}/status",
+    "/v1/accounts/{account}/login/qr/{login_id}",
     "/v1/jobs",
     "/v1/jobs/{job_id}",
     "/v1/jobs/{job_id}/wait",
     "/v1/chats",
     "/v1/chats/{chat}",
+    "/v1/chats/{chat}/participants",
     "/v1/messages",
 ]
 REQUIRED_POST_PATHS = [
+    "/v1/accounts",
+    "/v1/accounts/{account}/remove",
+    "/v1/accounts/{account}/login/send-code",
+    "/v1/accounts/{account}/login/verify",
+    "/v1/accounts/{account}/login/qr/start",
+    "/v1/accounts/{account}/logout",
     "/v1/uploads",
     "/v1/messages",
+    "/v1/messages/edit",
+    "/v1/messages/delete",
+    "/v1/messages/react",
+    "/v1/chats/join",
+    "/v1/chats/leave",
+    "/v1/chats/{chat}/invite",
+    "/v1/chats/{chat}/topics",
+    "/v1/chats/{chat}/pin",
+    "/v1/forward/bulk",
     "/v1/jobs/{job_id}/cancel",
     "/v1/jobs/{job_id}/retry",
+]
+REQUIRED_PATCH_PATHS = [
+    "/v1/chats/{chat}/topics/{topic_id}",
 ]
 HTTP_METHODS = ("get", "post", "put", "patch", "delete", "head", "options")
 
@@ -59,10 +80,13 @@ def test_openapi_has_all_contract_paths_and_methods(http):
     for path in REQUIRED_POST_PATHS:
         assert path in paths, f"openapi'de eksik yol: {path}"
         assert "post" in paths[path], f"{path} için POST yok: {sorted(paths[path])}"
+    for path in REQUIRED_PATCH_PATHS:
+        assert path in paths, f"openapi'de eksik yol: {path}"
+        assert "patch" in paths[path], f"{path} için PATCH yok: {sorted(paths[path])}"
 
 
 def test_openapi_has_no_delete_operations(http):
-    """v0.1'de silme yok: openapi'de hiçbir DELETE operasyonu olmamalı."""
+    """HTTP DELETE metodu yoktur; mesaj silme `POST /v1/messages/delete` ile yapılır."""
     doc = http.get("/openapi.json").json()
     deletes = []
     for path, ops in doc["paths"].items():
@@ -71,7 +95,8 @@ def test_openapi_has_no_delete_operations(http):
         for method in ops:
             if method.lower() in ("delete", "delete_messages"):
                 deletes.append(f"{method.upper()} {path}")
-    assert not deletes, f"openapi'de silme operasyonu var (v0.1 silme yasak): {deletes}"
+    assert not deletes, f"openapi'de HTTP DELETE operasyonu olmamalı: {deletes}"
+    assert "post" in doc["paths"]["/v1/messages/delete"]
 
 
 def test_openapi_security_scheme_and_requirements(http):
