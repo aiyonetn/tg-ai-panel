@@ -23,6 +23,8 @@ ERROR_SPECS: dict[str, tuple[int, bool]] = {
     "TARGET_INVALID": (400, False),
     "NOT_A_FORUM": (400, False),
     "TOPIC_NOT_FOUND": (404, False),
+    "CHAT_NOT_FOUND": (404, False),
+    "CHAT_WRITE_FORBIDDEN": (403, False),
     "MESSAGE_NOT_FOUND": (404, False),
     "DUPLICATE_UPLOAD": (409, False),
     "NO_MEDIA": (400, False),

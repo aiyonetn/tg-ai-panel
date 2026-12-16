@@ -7,6 +7,7 @@ from ..security import auth
 from .routes import (
     accounts,
     albums,
+    chat_admin,
     chats,
     downloads,
     events,
@@ -25,6 +26,7 @@ _PROTECTED_MODULES = (
     messages,
     jobs,
     chats,
+    chat_admin,
     downloads,
     forwards,
     albums,
