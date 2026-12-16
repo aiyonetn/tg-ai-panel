@@ -1,0 +1,195 @@
+"""FastAPI uygulama fabrikası: ayarlar, lifespan, middleware, hata handler'ları ve router bağlama."""
+from __future__ import annotations
+
+import logging
+import time
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import JSONResponse
+
+from ..api.router import build_public_router, build_router
+from ..config.settings import VERSION, Config, load_config
+from ..domain.envelopes import error_envelope
+from ..events.dispatcher import WebhookDispatcher
+from ..persistence.database import Database
+from ..persistence.repositories import Repositories
+from ..security import request_ids
+from ..telegram.manager import TelegramManager
+from ..uploads.engine import aes_backend
+from ..workers.worker import JobWorker
+from .error_handlers import register_exception_handlers
+
+logger = logging.getLogger("tgapi")
+
+API_DESCRIPTION = """\
+Telegram kullanıcı hesabı için yüksek hızlı dosya yükleme + mesaj/sohbet yönetimi API'si.
+
+- **Kimlik doğrulama:** `/v1/health`, `/docs`, `/redoc`, `/openapi.json` dışındaki tüm uçlar
+  `X-API-Key: <key>` veya `Authorization: Bearer <key>` ister.
+- **Zarf:** Başarılı yanıt `{ok:true, data, request_id}`; hata `{ok:false, error:{code,message,retryable,details?}, request_id}`.
+- **Async job modeli:** `POST /v1/uploads` ve `POST /v1/messages` 202 ile job döner
+  (`queued → running → uploading → sending → done/failed/canceled`); `GET /v1/jobs/{id}/wait` ile beklenir.
+- **Silme yoktur:** v0.1'de hiçbir silme ucu yoktur; `delete_messages` çağrılmaz.
+- **Güvenlik:** `file_path` mutlak olmalı ve `TGAPI_ALLOWED_ROOTS` altında bulunmalıdır
+  (`resolve()` + symlink kontrolü). Yalnızca yerel dosya yolu kabul edilir.
+- **İdempotency:** `idempotency_key` kapsamı `(account, kind, key)`; aynı istek → mevcut job 200 +
+  `X-Idempotent-Replay: true`; farklı istek → 409 `IDEMPOTENCY_CONFLICT`.
+"""
+
+
+# --------------------------------------------------------------------------- yardımcılar
+def _configure_logging() -> None:
+    """tgapi loglarını INFO seviyesinde yapılandırır; Telethon gürültüsünü kısar."""
+    root = logging.getLogger()
+    if not root.handlers:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("tgapi").setLevel(logging.INFO)
+    for name in ("telethon", "telethon.client", "telethon.network", "telethon.session", "telethon.extensions"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
+# --------------------------------------------------------------------------- yaşam döngüsü
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Uygulama başlangıcı: config (gerekirse), DB, manager, worker, restart kurtarma; kapanışta temiz durdurma."""
+    _configure_logging()
+    config: Config | None = app.state.config
+    if config is None:
+        config = load_config()
+        app.state.config = config
+    database = Database(config.data_dir / "tgapi.sqlite3")
+    database.init()
+    repos = Repositories(database)
+    manager = TelegramManager(config)
+    dispatcher = WebhookDispatcher(repos.webhooks, repos.deliveries, repos.jobs)
+    worker = JobWorker(
+        config,
+        repos.jobs,
+        repos.upload_hashes,
+        manager,
+        on_job_terminal=dispatcher.notify_job_terminal,
+    )
+    app.state.repos = repos
+    app.state.manager = manager
+    app.state.worker = worker
+    app.state.dispatcher = dispatcher
+    app.state.started_at = time.time()
+    try:
+        recovery = repos.jobs.recover_on_startup()
+        if recovery["recovered"]:
+            logger.warning(
+                "Restart kurtarma: %d yarıda kalan job 'failed' + SERVER_RESTARTED yapıldı.",
+                recovery["recovered"],
+            )
+        await dispatcher.start()
+        worker.start()
+        logger.info(
+            "TG AI Panel v%s hazır | hesaplar=%s | varsayılan=%s | aes=%s | veri=%s",
+            VERSION,
+            manager.account_ids(),
+            manager.default_account,
+            aes_backend(),
+            config.data_dir,
+        )
+        yield
+    finally:
+        logger.info("Kapanış başladı: worker durduruluyor...")
+        try:
+            await worker.stop()
+        except Exception:  # noqa: BLE001
+            logger.exception("Worker durdurulurken hata")
+        try:
+            await dispatcher.stop()
+        except Exception:  # noqa: BLE001
+            logger.exception("Webhook dispatcher durdurulurken hata")
+        try:
+            await manager.close_all()
+        except Exception:  # noqa: BLE001
+            logger.exception("Telegram istemcileri kapatılırken hata")
+        database.close()
+        app.state.worker = None
+        app.state.manager = None
+        app.state.dispatcher = None
+        app.state.repos = None
+        logger.info("Kapanış tamamlandı.")
+
+
+def create_app(config: Config | None = None) -> FastAPI:
+    """FastAPI uygulamasını oluşturur (testlerde özel `Config` verilebilir).
+
+    `config` verilmezse import/oluşturma anında `load_config()` çağrılmaz; yapılandırma
+    lifespan başlangıcında lazy olarak yüklenir (`app.state.config` None ise).
+    """
+    app = FastAPI(
+        title="TG AI Panel",
+        version=VERSION,
+        description=API_DESCRIPTION,
+        docs_url="/docs",
+        redoc_url="/redoc",
+        openapi_url="/openapi.json",
+        lifespan=lifespan,
+        openapi_tags=[
+            {"name": "health", "description": "Anahtarsız sağlık kontrolü"},
+            {"name": "accounts", "description": "Hesap listesi ve profil"},
+            {"name": "uploads", "description": "Dosya yükleme job'ları"},
+            {"name": "messages", "description": "Metin mesajı job'ları ve mesaj listeleme"},
+            {"name": "jobs", "description": "Job durumu, bekleme, iptal, retry"},
+            {"name": "chats", "description": "Sohbet/diyalog okuma"},
+            {"name": "search", "description": "Tüm sohbetlerde/sohbet içinde arama (salt okunur)"},
+            {"name": "downloads", "description": "Medya indirme job'ları"},
+            {"name": "forward", "description": "Mesaj iletme (forward) job'ları"},
+            {"name": "albums", "description": "Albüm / çoklu dosya (medya grubu) job'ları"},
+            {"name": "webhooks", "description": "Webhook kayıtları, test ve teslimat geçmişi"},
+            {"name": "events", "description": "Job olayları için SSE akışı"},
+        ],
+    )
+    app.state.config = config
+    app.state.repos = None
+    app.state.manager = None
+    app.state.worker = None
+    app.state.dispatcher = None
+    app.state.started_at = time.time()
+
+    register_exception_handlers(app, logger)
+
+    @app.middleware("http")
+    async def request_id_middleware(request: Request, call_next: Any) -> Any:
+        """`X-Request-ID` üretir/doğrular, yanıt başlığına yazar; beklenmedik hatayı zarflar."""
+        rid = request_ids.sanitize_request_id(request.headers.get("X-Request-ID")) or request_ids.generate_request_id()
+        request.state.request_id = rid
+        try:
+            response = await call_next(request)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Beklenmedik hata [request_id=%s path=%s]: %s", rid, request.url.path, type(exc).__name__)
+            body = error_envelope("INTERNAL", "Beklenmedik sunucu hatası.", rid)
+            response = JSONResponse(status_code=500, content=jsonable_encoder(body))
+        response.headers["X-Request-ID"] = rid
+        return response
+
+    app.include_router(build_public_router())
+    app.include_router(build_router())
+
+    # OpenAPI: health anahtarsız (`security: []`); korumalı uçlarda Security bağımlılıkları
+    # `components.securitySchemes` (ApiKeyAuth + BearerAuth) ve operation `security` üretir.
+    def custom_openapi() -> dict[str, Any]:
+        if app.openapi_schema:
+            return app.openapi_schema
+        schema = get_openapi(
+            title=app.title,
+            version=app.version,
+            description=app.description,
+            routes=app.routes,
+            tags=app.openapi_tags,
+        )
+        health_op = schema.get("paths", {}).get("/v1/health", {}).get("get")
+        if isinstance(health_op, dict):
+            health_op["security"] = []
+        app.openapi_schema = schema
+        return schema
+
+    app.openapi = custom_openapi  # type: ignore[method-assign]
+    return app
