@@ -4,6 +4,13 @@ from __future__ import annotations
 from typing import Any
 
 from ..api.schemas.message import MessageRequest
+from ..api.schemas.message_actions import (
+    DeleteMessageRequest,
+    EditMessageRequest,
+    ReactMessageRequest,
+    normalize_reaction_emoji,
+)
+from ..domain.errors import ApiError
 from ..domain.targets import normalize_target
 from ..persistence.repositories import default_progress
 from . import job_service
@@ -63,3 +70,71 @@ async def list_messages(
     account_id = job_service.read_account(manager, account)
     items = await manager.get_messages(account_id, chat, limit=limit, offset_id=offset_id, topic=topic)
     return {"items": items, "count": len(items)}
+
+
+async def edit_message(manager: Any, body: EditMessageRequest) -> dict[str, Any]:
+    """Senkron mesaj düzenleme; `{account, chat, message_id, edited}` döner."""
+    account = job_service.ensure_known_account(manager, body.account)
+    target = normalize_target(body.target)
+    result = await manager.edit_message(
+        account,
+        target,
+        int(body.message_id),
+        text=str(body.text),
+        parse_mode=body.parse_mode,
+    )
+    return {
+        "account": account,
+        "chat": result["chat"],
+        "message_id": int(result["message_id"]),
+        "edited": True,
+    }
+
+
+async def delete_message(manager: Any, body: DeleteMessageRequest) -> dict[str, Any]:
+    """Senkron mesaj silme (POST; HTTP DELETE yok); `{account, chat, message_id, deleted, revoke}` döner."""
+    account = job_service.ensure_known_account(manager, body.account)
+    target = normalize_target(body.target)
+    result = await manager.delete_message(
+        account,
+        target,
+        int(body.message_id),
+        revoke=bool(body.revoke),
+    )
+    return {
+        "account": account,
+        "chat": result["chat"],
+        "message_id": int(result["message_id"]),
+        "deleted": True,
+        "revoke": bool(result.get("revoke", body.revoke)),
+    }
+
+
+async def react_message(manager: Any, body: ReactMessageRequest) -> dict[str, Any]:
+    """Senkron reaction ekleme/temizleme; `{account, chat, message_id, reacted, emoji}` döner."""
+    account = job_service.ensure_known_account(manager, body.account)
+    target = normalize_target(body.target)
+    try:
+        emoji = normalize_reaction_emoji(body.emoji)
+    except ValueError as exc:
+        raise ApiError(
+            "VALIDATION_ERROR",
+            f"Geçersiz reaction emoji'si: {exc}",
+            422,
+            retryable=False,
+            details={"field": "emoji"},
+        ) from exc
+    result = await manager.react_message(
+        account,
+        target,
+        int(body.message_id),
+        emoji=emoji,
+        big=bool(body.big),
+    )
+    return {
+        "account": account,
+        "chat": result["chat"],
+        "message_id": int(result["message_id"]),
+        "reacted": emoji is not None,
+        "emoji": emoji,
+    }
