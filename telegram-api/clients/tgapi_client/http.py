@@ -449,3 +449,159 @@ class TGAPIClient(SSEMixin):
             f"/v1/webhooks/{_quote(webhook_id)}/deliveries",
             params={"limit": limit},
         )["data"]
+
+    # -- hesap yaşam döngüsü ve login (REST) ---------------------------------
+
+    def create_account(self, body: Mapping[str, Any]) -> Dict[str, Any]:
+        """`POST /v1/accounts` — hesap ekler (yeni session yolu opsiyonel)."""
+        return self.request("POST", "/v1/accounts", body=body)["data"]
+
+    def remove_account(
+        self, account: str, *, delete_session: bool = False
+    ) -> Dict[str, Any]:
+        """`POST /v1/accounts/{account}/remove` — hesabı kaldırır."""
+        return self.request(
+            "POST",
+            f"/v1/accounts/{_quote(account)}/remove",
+            body={"delete_session": bool(delete_session)},
+        )["data"]
+
+    def account_status(self, account: str) -> Dict[str, Any]:
+        """`GET /v1/accounts/{account}/status` — canlı hesap durumu."""
+        return self.request(
+            "GET", f"/v1/accounts/{_quote(account)}/status"
+        )["data"]
+
+    def login_send_code(
+        self, account: str, *, phone: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """`POST /v1/accounts/{account}/login/send-code` — login kodu gönderir."""
+        body: Dict[str, Any] = {}
+        if phone is not None:
+            body["phone"] = phone
+        return self.request(
+            "POST",
+            f"/v1/accounts/{_quote(account)}/login/send-code",
+            body=body,
+        )["data"]
+
+    def login_verify(
+        self,
+        account: str,
+        code: str,
+        password: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """`POST /v1/accounts/{account}/login/verify` — kodu (ve 2FA parolasını) doğrular."""
+        body: Dict[str, Any] = {"code": code}
+        if password is not None:
+            body["password"] = password
+        return self.request(
+            "POST",
+            f"/v1/accounts/{_quote(account)}/login/verify",
+            body=body,
+        )["data"]
+
+    def login_qr_start(self, account: str) -> Dict[str, Any]:
+        """`POST /v1/accounts/{account}/login/qr/start` — QR login başlatır."""
+        return self.request(
+            "POST", f"/v1/accounts/{_quote(account)}/login/qr/start"
+        )["data"]
+
+    def login_qr_status(self, account: str, login_id: str) -> Dict[str, Any]:
+        """`GET /v1/accounts/{account}/login/qr/{login_id}` — QR login durumu."""
+        return self.request(
+            "GET",
+            f"/v1/accounts/{_quote(account)}/login/qr/{_quote(login_id)}",
+        )["data"]
+
+    def logout(self, account: str) -> Dict[str, Any]:
+        """`POST /v1/accounts/{account}/logout` — Telegram oturumunu kapatır."""
+        return self.request(
+            "POST", f"/v1/accounts/{_quote(account)}/logout"
+        )["data"]
+
+    # -- mesaj eylemleri (senkron REST) ---------------------------------------
+
+    def edit_message(self, body: Mapping[str, Any]) -> Dict[str, Any]:
+        """`POST /v1/messages/edit` — mesaj metnini düzenler."""
+        return self.request("POST", "/v1/messages/edit", body=body)["data"]
+
+    def delete_message(self, body: Mapping[str, Any]) -> Dict[str, Any]:
+        """`POST /v1/messages/delete` — mesajı siler (geri alınamaz)."""
+        return self.request("POST", "/v1/messages/delete", body=body)["data"]
+
+    def react_message(self, body: Mapping[str, Any]) -> Dict[str, Any]:
+        """`POST /v1/messages/react` — reaction ekler veya temizler."""
+        return self.request("POST", "/v1/messages/react", body=body)["data"]
+
+    def bulk_forward(self, body: Mapping[str, Any]) -> Dict[str, Any]:
+        """`POST /v1/forward/bulk` — 1..50 öğeli toplu forward job'ları oluşturur."""
+        return self.request("POST", "/v1/forward/bulk", body=body)["data"]
+
+    # -- sohbet yönetimi (REST) ----------------------------------------------
+
+    def join_chat(self, body: Mapping[str, Any]) -> Dict[str, Any]:
+        """`POST /v1/chats/join` — davet/ID/kullanıcıadı ile sohbete katılır."""
+        return self.request("POST", "/v1/chats/join", body=body)["data"]
+
+    def leave_chat(self, body: Mapping[str, Any]) -> Dict[str, Any]:
+        """`POST /v1/chats/leave` — sohbetten ayrılır."""
+        return self.request("POST", "/v1/chats/leave", body=body)["data"]
+
+    def chat_participants(
+        self,
+        chat: str,
+        *,
+        account: Optional[str] = None,
+        limit: Optional[int] = None,
+        search: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """`GET /v1/chats/{chat}/participants` — katılımcıları listeler/arar."""
+        params: Dict[str, Any] = {}
+        if account is not None:
+            params["account"] = account
+        if limit is not None:
+            params["limit"] = limit
+        if search is not None:
+            params["search"] = search
+        return self.request(
+            "GET",
+            f"/v1/chats/{_quote(chat)}/participants",
+            params=params,
+        )["data"]
+
+    def create_chat_invite(
+        self, chat: str, body: Mapping[str, Any]
+    ) -> Dict[str, Any]:
+        """`POST /v1/chats/{chat}/invite` — davet linki oluşturur."""
+        return self.request(
+            "POST",
+            f"/v1/chats/{_quote(chat)}/invite",
+            body=body,
+        )["data"]
+
+    def create_topic(self, chat: str, body: Mapping[str, Any]) -> Dict[str, Any]:
+        """`POST /v1/chats/{chat}/topics` — forum konusu oluşturur."""
+        return self.request(
+            "POST",
+            f"/v1/chats/{_quote(chat)}/topics",
+            body=body,
+        )["data"]
+
+    def update_topic(
+        self, chat: str, topic_id: int, body: Mapping[str, Any]
+    ) -> Dict[str, Any]:
+        """`PATCH /v1/chats/{chat}/topics/{topic_id}` — forum konusunu günceller."""
+        return self.request(
+            "PATCH",
+            f"/v1/chats/{_quote(chat)}/topics/{_quote(topic_id)}",
+            body=body,
+        )["data"]
+
+    def pin_message(self, chat: str, body: Mapping[str, Any]) -> Dict[str, Any]:
+        """`POST /v1/chats/{chat}/pin` — mesajı sabitler veya sabitten kaldırır."""
+        return self.request(
+            "POST",
+            f"/v1/chats/{_quote(chat)}/pin",
+            body=body,
+        )["data"]
