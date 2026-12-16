@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Security
 
 from ..security import auth
 from .routes import (
+    account_auth,
     accounts,
     albums,
     chat_admin,
@@ -23,6 +24,7 @@ from .routes import (
 
 _PROTECTED_MODULES = (
     accounts,
+    account_auth,
     uploads,
     messages,
     message_actions,

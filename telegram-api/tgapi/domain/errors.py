@@ -41,6 +41,15 @@ ERROR_SPECS: dict[str, tuple[int, bool]] = {
     "UPLOAD_FAILED": (502, True),
     "INTERNAL": (500, True),
     "SERVER_RESTARTED": (503, True),
+    # Hesap yaşam döngüsü / oturum kilidi (T1)
+    "ACCOUNT_EXISTS": (409, False),
+    "ACCOUNT_DEFAULT": (409, False),
+    "ACCOUNT_BUSY": (409, False),
+    "SESSION_LOCKED": (409, False),
+    "SERVER_ALREADY_RUNNING": (409, False),
+    "LOGIN_FAILED": (400, False),
+    "PASSWORD_REQUIRED": (400, False),
+    "RATE_LIMITED": (429, True),
 }
 
 CANCELED_ERROR: dict[str, Any] = {
