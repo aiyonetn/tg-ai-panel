@@ -1,0 +1,150 @@
+# TG AI Panel — llms.txt
+
+> AI ajanları için kısa özet. Ayrıntılı rehber: `docs/AI_KULLANIM.md`.
+> Tam şema: `docs/openapi.json`. İnsan dokümanı: `README.md`.
+
+## Özet
+
+Yerel Telegram kullanıcı hesabı için yüksek hızlı **dosya yükleme + mesaj/sohbet
+yönetimi** REST/JSON API'si (v0.1.0). `cryptg` + 512 KiB parçalar + tek
+bağlantıda paralel parça (8–16), async job modeli, idempotency, adil hata
+zarfı, `dry_run` hız testi, doğrulama, OpenAPI, stdlib Python istemcisi
+(`tgapi_client.py`) ve MCP stdio sunucusu (`mcp_server.py`).
+
+- Taban URL: `http://127.0.0.1:8099` (`TGAPI_URL` ile değiştirilebilir)
+- Auth: `X-API-Key: <TGAPI_API_KEY>` **veya** `Authorization: Bearer <TGAPI_API_KEY>`
+  (anahtar `telegram-api/.env` içinde; `/v1/health` anahtarsız)
+- Varsayılan hesap: `test` (test hesabı). `a` hesabını testte KULLANMA.
+- **v0.1'de silme yoktur.** Silme çağrısı denemeyin; test mesajları kalır.
+- Gerçek gönderim testleri yalnızca `target: "me"` (Kaydedilenler) hedefine.
+- Sınırlar: non-premium **2 GiB / 4000 parça**, premium **4 GiB / 8000 parça**;
+  hesap başına aynı anda **1** çalışan iş; dosya yolu yerel ve izinli kök
+  altında (`TGAPI_ALLOWED_ROOTS`: `~`, `/tmp`); tek süreç/tek worker.
+
+## Hızlı akış
+
+1. `GET /v1/health` → `data.status == "ok"`, `data.aes_backend == "cryptg"`.
+2. `GET /v1/accounts` / `GET /v1/accounts/test` → `max_parts`, `max_file_bytes`.
+3. Büyük dosyada önce `POST /v1/uploads` + `{"file_path": "...", "dry_run": true}`
+   → `GET /v1/jobs/{id}/wait?timeout_seconds=180` → `result.avg_mb_s` (hedef ≥ 5;
+   bu ortamda ~10–50 MB/s). Mesaj gönderilmez.
+4. Gerçek yükleme: `POST /v1/uploads` + `{"file_path": "...", "target": "me",
+   "caption": "...", "idempotency_key": "...", "concurrency": 8}` → 202 job →
+   `GET /v1/jobs/{id}/wait` → `status=="done"`, `result.message_id`,
+   `result.verification.size_ok==true`.
+5. Doğrulama: `GET /v1/messages?chat=me&limit=5` → mesaj göründü mü?
+6. Metin: `POST /v1/messages` + `{"target": "me", "text": "...",
+   "idempotency_key": "..."}` → wait → `result.message_id`.
+
+Yanıt zarfı: başarı `{"ok":true,"data":...,"request_id":"req_..."}`; hata
+`{"ok":false,"error":{"code","message","retryable","details"},"request_id":...}`.
+Her zaman `ok` ve `error.code` alanlarını kontrol edin; işin kendi hatası job
+içindeki `status`/`error` alanındadır (`failed`/`canceled`).
+
+## Uçlar
+
+| Metot | Yol | Açıklama |
+|---|---|---|
+| GET | `/v1/health` | Anahtarsız sağlık: durum, sürüm, `aes_backend`, hesaplar, job sayaçları |
+| GET | `/v1/accounts` | Hesap listesi (`{items:[{id,label,default,session}],count}`) |
+| GET | `/v1/accounts/{account}` | Profil (bağlanır): `user_id`, `premium`, `dc_id`, `max_parts`, `max_file_bytes` |
+| POST | `/v1/uploads` | Upload job'ı (202; idempotent replay 200 + `X-Idempotent-Replay: true`) |
+| POST | `/v1/messages` | Metin mesajı job'ı (202; replay 200) |
+| GET | `/v1/jobs` | Job listesi; `account`, `status`, `kind`, `limit` (1..100), `offset` → `{items,count,total,limit,offset}` |
+| GET | `/v1/jobs/{job_id}` | Job durumu (`status`, `progress`, `result`, `error`) |
+| GET | `/v1/jobs/{job_id}/wait` | Terminal olana kadar bekle; `timeout_seconds` 0..600 (vars. 60) → `{job,timed_out}`; `timed_out:true` hata değil |
+| POST | `/v1/jobs/{job_id}/cancel` | `queued` → anında `canceled`; çalışan → parça bitince durur, mesaj yok; terminalse 409 `JOB_NOT_CANCELABLE` |
+| POST | `/v1/jobs/{job_id}/retry` | `failed`/`canceled` → yeni job (202); aksi 409 `JOB_NOT_RETRYABLE` |
+| GET | `/v1/chats` | Diyalog listesi; `account`, `limit` (vars. 30), `query` → `{items,count}` |
+| GET | `/v1/chats/{chat}` | Sohbet çözümle; `account` → `{id,title,type,username,is_forum?}` |
+| GET | `/v1/messages` | Mesaj listesi (salt okunur); `chat` **zorunlu** (`me`), `account`, `limit` (vars. 20), `offset_id` → `{items,count}` |
+| POST | `/v1/messages` | `{account?, target, text, topic?, parse_mode?:"html"|"md"|null, silent?, idempotency_key?}` |
+
+`POST /v1/uploads` gövdesi: `file_path` (zorunlu, mutlak, izinli kök altında),
+`target` (`dry_run=false` ise zorunlu; `me` | sayısal ID | `@kullanıcıadı`),
+`topic` (int, forum; target ile), `caption` (str), `parse_mode` (`html`|`md`|null),
+`as` (`auto`|`video`|`document`), `supports_streaming` (bool, vars. true),
+`thumbnail` (`auto`|`none`|JPG yolu), `concurrency` (1..32, vars. 8),
+`part_size_kb` (128|256|512, vars. 512), `dry_run` (bool), `idempotency_key`
+(1..128 karakter). `dry_run=true` iken `target`/`topic` gerekmez ve yok sayılır.
+
+## Idempotency
+
+Kapsam `(account, kind, key)`. Aynı anahtar + aynı normalize gövde → mevcut job
+(200, `X-Idempotent-Replay: true`); aynı anahtar + farklı gövde → 409
+`IDEMPOTENCY_CONFLICT`. Gerçek gönderimlerde (`upload`, `send_message`) mutlaka
+`idempotency_key` kullanın; ağ hatası sonrası **aynı** istekle tekrar deneyin.
+Anahtarı farklı içerik için yeniden kullanmayın.
+
+## Hata kodları (retryable)
+
+`UNAUTHORIZED` 401 (false) · `FORBIDDEN` 403 (false) · `NOT_FOUND` 404 (false) ·
+`VALIDATION_ERROR` 422 (false) · `PATH_NOT_ALLOWED` 400/403 (false) ·
+`FILE_NOT_FOUND` 400 (false) · `ACCOUNT_UNKNOWN` 404 (false) ·
+`ACCOUNT_NOT_AUTHORIZED` 409/401 (false) · `FILE_TOO_LARGE` 400 (false) ·
+`IDEMPOTENCY_CONFLICT` 409 (false) · `JOB_NOT_CANCELABLE` 409 (false) ·
+`JOB_NOT_RETRYABLE` 409 (false) · `TARGET_INVALID` 400 (false) ·
+`VIDEO_METADATA_FAILED` 400 (false) · `FLOOD_WAIT` 429 (**true**) ·
+`UPLOAD_FAILED` 502 (**true**) · `INTERNAL` 500 (**true**) ·
+`SERVER_RESTARTED` job error (**true**).
+
+Yalnızca `retryable=true` hatalarda artan backoff (2, 4, 8… sn, en fazla 6)
+ile tekrar deneyin. `retryable=false` ise isteği düzeltin veya kullanıcıya
+bildirin. İstemci/MCP ek kodları: `CONNECTION_ERROR` (true), `TIMEOUT` (true),
+`CONFIG_ERROR` (false), `INVALID_RESPONSE` (true).
+
+## MCP araçları (`mcp_server.py`, stdio)
+
+`tg_health` · `tg_list_accounts` · `tg_upload_file` (file_path zorunlu; target,
+topic, caption, as, concurrency, part_size_kb, thumbnail, parse_mode,
+supports_streaming, dry_run, idempotency_key, wait_seconds) · `tg_send_message`
+(target, text, topic, account, parse_mode, silent, idempotency_key,
+wait_seconds) · `tg_get_job` (job_id) · `tg_wait_job` (job_id, timeout_seconds) ·
+`tg_list_chats` (account, limit, query) · `tg_get_messages` (chat zorunlu;
+account, limit, offset_id).
+
+`tools/call` yanıtı: `{content:[{type:"text",text:"<JSON>"}], isError:bool}`;
+metin JSON'u başarıda `{ok:true,data,request_id}`, hatada
+`{ok:false,error,hint}`. `isError:true` yalnızca API/doğrulama/taşıma hatası
+içindir; job'ın kendisi `failed` ise `isError:false` döner — `job.status` ve
+`job.error` alanlarına bakın. `wait_seconds>0` verilirse araç işi bekler ve
+`{job,timed_out}` döndürür. `tg_wait_job` `timed_out:true` döndürebilir (hata
+değil; tekrar bekleyin).
+
+MCP istemci yapılandırması: komut `python3 ~/tg-ai-panel/telegram-api/mcp_server.py`
+(stdio); ortam `TGAPI_URL` (vars. `http://127.0.0.1:8099`) ve `TGAPI_API_KEY`
+(yoksa `telegram-api/.env` okunur). stdout'a yalnızca JSON-RPC yazılır; loglar
+stderr'dedir. Duman testi: `python3 examples/mcp_test.py`.
+
+## AI prompt'u için kısa sistem talimatı
+
+> TG AI Panel araçlarını kullanıyorsun. Önce `tg_health` ile sunucuyu
+> doğrula. Testte yalnızca `test` hesabı ve `me` (Kaydedilenler) hedefi kullan;
+> başka sohbete mesaj gönderme. Silme yoktur; deneme. Büyük dosyada önce
+> `tg_upload_file(dry_run=true)` ile hızı ölç, sonra `target="me"` ve
+> `idempotency_key` ile gerçek yükle; `wait_seconds` ile bekle ve `status`,
+> `message_id`, `verification.size_ok`, `error` alanlarını kontrol et.
+> `retryable=true` ise backoff ile tekrar dene; `retryable=false` ise isteği
+> düzelt veya kullanıcıya bildir. `PATH_NOT_ALLOWED`, `FILE_NOT_FOUND`,
+> `FILE_TOO_LARGE` durumlarında dosyayı zorlama; açıkça raporla.
+
+## Dosyalar (yerel yollar)
+
+- `README.md` — kurulum, çalıştırma, mimari, API tablosu, MCP kurulumu, sorun giderme
+- `docs/AI_KULLANIM.md` — AI ajanı için ayrıntılı rehber (akış, hata tablosu, örnekler, prompt'lar)
+- `docs/openapi.json` — OpenAPI 3.1 şeması (sunucudan alınmış; `securitySchemes`: `ApiKeyAuth`, `BearerAuth`)
+- `tgapi_client.py` — stdlib Python istemcisi + CLI (`health`, `accounts`, `upload`, `send`, `job`, `wait`, `jobs`, `cancel`, `retry`, `chats`, `messages`; `--json`; çıkış 0/1/2)
+- `mcp_server.py` — MCP stdio JSON-RPC 2.0 sunucusu (`initialize`, `ping`, `tools/list`, `tools/call`)
+- `examples/curl_examples.sh` — curl örnekleri (varsayılan güvenli; `--send` ile `me` hedefine küçük gerçek gönderim)
+- `examples/python_client_demo.py` — Python istemci demosu (`--dry-run-mb`, `--send-small`)
+- `examples/mcp_test.py` — MCP stdio duman testi (`initialize → tools/list → tg_health`)
+- `.env.example` — tüm ortam değişkenleri (örnek değerler)
+- `config/accounts.example.json` — örnek hesap yapılandırması
+- `CONTRACT.md` — ürün sözleşmesi (tek doğruluk kaynağı)
+
+## Yapmayın
+
+Silme denemesi · `a` hesabını testte kullanma · `me` dışına test mesajı
+gönderme · 2 GiB üstü dosyayı zorlama · aynı `idempotency_key`'i farklı
+içerikle kullanma · API anahtarını loglara/yazışmaya yazma · sunucuyu
+`0.0.0.0`'a açma · aynı Telegram oturumunu başka süreçle açma.

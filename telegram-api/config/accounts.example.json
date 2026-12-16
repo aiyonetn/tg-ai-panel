@@ -1,0 +1,13 @@
+{
+  "default_account": "test",
+  "accounts": {
+    "test": {
+      "label": "Test hesabı (Kaydedilenler'e gönderim için)",
+      "session": "/home/KULLANICI/telegram-sessions/test-hesabi"
+    },
+    "a": {
+      "label": "A hesabı (ana hesap — testlerde kullanmayın)",
+      "session": "/home/KULLANICI/telegram-sessions/ana-hesap"
+    }
+  }
+}
