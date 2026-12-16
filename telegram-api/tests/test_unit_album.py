@@ -16,10 +16,10 @@ from pydantic import ValidationError
 from telethon import functions, types
 
 from tgapi.api.schemas.album import AlbumRequest
-from tgapi import telegram_manager as tm
+from tgapi.telegram import sending as tm
 from tgapi.domain.errors import ApiError
-from tgapi.telegram_manager import TelegramManager
-from tgapi.worker import build_album_result
+from tgapi.telegram.manager import TelegramManager
+from tgapi.workers.results.album_result import build_album_result
 
 pytestmark = pytest.mark.unit
 

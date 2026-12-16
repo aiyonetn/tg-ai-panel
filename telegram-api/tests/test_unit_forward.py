@@ -13,10 +13,11 @@ import pytest
 from telethon import errors
 from telethon.tl import types
 
-from tgapi import telegram_manager as tm
+from tgapi.telegram import manager as tm
 from tgapi.domain.errors import ApiError, JobCanceled
-from tgapi.telegram_manager import TelegramManager
-from tgapi.worker import JobWorker, build_forward_result, forwarded_from_summary
+from tgapi.telegram.manager import TelegramManager
+from tgapi.workers.worker import JobWorker
+from tgapi.workers.results.forward_result import build_forward_result, forwarded_from_summary
 
 pytestmark = [pytest.mark.unit]
 

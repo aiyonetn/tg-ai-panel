@@ -13,7 +13,7 @@ from ..security.paths import resolve_allowed_path
 
 def _precheck_document(doc: Any) -> dict[str, Any]:
     """Precheck eşleşmesindeki `document` özeti (§14.1 örneği + medya meta)."""
-    from ..telegram_manager import document_info
+    from ..telegram.mapping import document_info
 
     info = document_info(doc)
     return {
@@ -48,7 +48,7 @@ async def run_precheck(
     `target` normalize edilmiş olmalı (`me`, sayısal ID veya `@kullanıcıadı`).
     Dönen `data`: `{exists, matches, scanned, target, topic, file, query}`.
     """
-    from ..telegram_manager import chat_profile, document_name, is_forum_entity, media_document_of
+    from ..telegram.mapping import chat_profile, document_name, is_forum_entity, media_document_of
 
     resolved_file: Path | None = None
     file_size: int | None = None
