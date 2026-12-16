@@ -231,6 +231,49 @@ olarak akıtır; webhook ve SSE worker'ı bloklamaz.
 
 ## Kurulum
 
+### Kolay kurulum (önerilen)
+
+Repo kökünden (`install.sh` root gerektirmez):
+
+```bash
+bash install.sh            # --dry-run: önizleme, --help: seçenekler
+```
+
+`install.sh`:
+
+- `telegram-api/.venv` yoksa Python >= 3.10 ile oluşturur; pip'i güncelleyip
+  `requirements.txt`'i kurar (bağımlılıklar zaten kuruluysa tekrar kurulumu atlar;
+  pip/ağ hatasında açık mesajla nonzero çıkar). `PYTHON=/yol/python3` ile
+  yorumlayıcı seçilebilir.
+- `telegram-api/.env` yoksa `.env.example`'dan kopyalar (`chmod 600`); varsa
+  dokunmaz. Kopyalandıysa `TGAPI_API_KEY` alanını düzenlemeniz gerektiğini
+  yazdırır (değerleri basmaz). `TG_API_ID`/`TG_API_HASH` `.env` alanı değildir;
+  `TGAPI_ENV_FILE` (varsayılan `~/telegram-user/.env`) yolundaki dosyadan veya
+  gerçek ortam değişkenlerinden okunur.
+- `.env.example` taşınabilir değerler içerir (`TGAPI_DATA_DIR=data`,
+  `TGAPI_ACCOUNTS_FILE=config/accounts.json`, `TGAPI_ENV_FILE=~/telegram-user/.env`,
+  `TGAPI_ALLOWED_ROOTS=~:/tmp`); göreli yollar `telegram-api/` köküne göre
+  çözülür.
+- `telegram-api/data/` ve `telegram-api/data/tmp/` dizinlerini oluşturur
+  (`data/` çalışma zamanı verisidir; kalıcı değildir, git'e eklenmez).
+- `config/accounts.json` **oluşturmaz**; `config/accounts.example.json` örneğine
+  göre gerçek session yollarıyla sizin oluşturmanız gerekir.
+- `ffmpeg`/`ffprobe` yoksa uyarır (video attribute/kapak için gerekir; kurulum
+  başarılı sayılır).
+
+Kök `Makefile` kısayolları: `make install`, `make run`, `make unit`,
+`make snapshot` (`test` = `unit` + `snapshot`). `docs/openapi.json`'u değiştiren
+veya canlı Telegram'a mesaj gönderen hedef yoktur.
+
+Kurulumdan sonra: `telegram-api/.env` (API anahtarı `TGAPI_API_KEY`; gerekirse
+göreli yollar) ve `telegram-api/config/accounts.json` dosyalarını düzenleyin.
+`TG_API_ID`/`TG_API_HASH` için `telegram-api/.env` içindeki `TGAPI_ENV_FILE`
+yolundaki dosyayı (varsayılan `~/telegram-user/.env`) veya gerçek ortam
+değişkenlerini kullanın. Ardından `bash telegram-api/run.sh` ile başlatın.
+Doküman `http://127.0.0.1:8099/docs`, API anahtarı `.env`'deki `TGAPI_API_KEY`
+(boşsa `data/api_key`), CLI kontrolü
+`cd telegram-api && .venv/bin/python -m clients.tgapi_client --help`.
+
 ### Bu makinede (hazır)
 
 `telegram-api/.venv` zaten kurulu (Python 3.10; fastapi, uvicorn, telethon
