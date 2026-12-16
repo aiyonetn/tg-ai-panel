@@ -9,7 +9,7 @@ from ..domain.errors import ApiError
 from ..domain.targets import normalize_target
 from ..persistence.repositories import default_progress
 from ..security.paths import resolve_allowed_path, validate_file_path, validate_thumbnail_path
-from ..uploads.engine import probe_video
+from ..uploads.media import probe_video
 from . import job_service
 
 
