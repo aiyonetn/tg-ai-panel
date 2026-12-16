@@ -10,9 +10,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
-import json
 import logging
 import time
 from datetime import datetime, timedelta, timezone
@@ -20,9 +17,11 @@ from typing import Any
 
 import httpx
 
-from .domain.ids import new_delivery_id
-from .domain.time import iso_utc, parse_iso_utc, utc_now
-from .persistence.repositories import DeliveriesRepository, JobsRepository, WebhooksRepository
+from ..domain.ids import new_delivery_id
+from ..domain.time import iso_utc, parse_iso_utc, utc_now
+from ..persistence.repositories import DeliveriesRepository, JobsRepository, WebhooksRepository
+from .payloads import EVENT_BY_STATUS, build_payload
+from .signing import sign_payload
 
 logger = logging.getLogger("tgapi.webhooks")
 
@@ -30,42 +29,6 @@ WEBHOOK_USER_AGENT = "TG-AI-Panel-Webhook/0.1"
 MAX_ATTEMPTS = 3
 RETRY_DELAYS = (1.0, 5.0)  # 1. tekrar (1 sn), 2. tekrar (5 sn)
 REQUEST_TIMEOUT = 5.0
-EVENT_BY_STATUS = {"done": "job.done", "failed": "job.failed", "canceled": "job.canceled"}
-ALL_WEBHOOK_EVENTS = ("job.done", "job.failed", "job.canceled")
-
-
-def sign_payload(secret: str, raw_body: bytes) -> str:
-    """`sha256=<hex>` biçiminde HMAC-SHA256 imzası."""
-    digest = hmac.new(str(secret).encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
-    return "sha256=" + digest
-
-
-def build_payload(event: str, delivery_id: str, job: dict[str, Any] | None, *, created_at: str | None = None) -> str:
-    """Teslimat gövdesini (raw JSON string) üretir; imza bu baytlar üzerinden hesaplanır."""
-    payload = {
-        "event": event,
-        "delivery_id": delivery_id,
-        "created_at": created_at or utc_now(),
-        "job": job,
-    }
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-
-
-def public_webhook(row: dict[str, Any], *, include_secret: bool = False) -> dict[str, Any]:
-    """API için webhook nesnesi: `secret` yalnız `include_secret=True` (oluşturma) döner."""
-    data: dict[str, Any] = {
-        "id": row["id"],
-        "url": row["url"],
-        "events": list(row.get("events") or []),
-        "account": row.get("account"),
-        "enabled": bool(row.get("enabled", True)),
-        "secret_set": True,
-        "created_at": row["created_at"],
-        "updated_at": row["updated_at"],
-    }
-    if include_secret:
-        data["secret"] = row["secret"]
-    return data
 
 
 class WebhookDispatcher:
