@@ -1,7 +1,7 @@
 # Telegram Upload Araştırması ve TG AI Panel
 
 > Ürün adı: **TG AI Panel** (önceki çalışma adı: TG Upload API). Teknik klasör `telegram-api/` / paket `tgapi`.
-> **Web arayüzü yoktur / kapsam dışıdır** (Panel işi kapatıldı; ürün API + CLI + MCP + doküman olarak çalışır).
+> **Kalıcı panel yoktur / kapsam dışıdır** (ürün API + CLI + MCP + doküman olarak çalışır); yalnızca ilk kurulum için tek seferlik, yerel bir `/setup` web ekranı vardır.
 
 Bu çalışma alanı iki ana çıktı içerir:
 
@@ -63,6 +63,10 @@ bash run.sh                       # http://127.0.0.1:8099  (/docs, /openapi.json
 
 `bash install.sh` yalnızca eksik parçaları kurar; önizleme için `bash install.sh --dry-run`, seçenekler için `--help`. `telegram-api/.env` yoksa taşınabilir değerlerle `.env.example`'dan kopyalanır (`chmod 600`) ve düzenlenecek alanlar (`TGAPI_API_KEY` vb.) yazdırılır; `TG_API_ID`/`TG_API_HASH` `.env` alanı değildir, `TGAPI_ENV_FILE` yolundaki dosyadan (varsayılan `~/telegram-user/.env`) veya gerçek ortam değişkenlerinden okunur. `telegram-api/config/accounts.json` oluşturulmaz — `config/accounts.example.json` örneğine göre gerçek session yollarıyla siz oluşturun; alternatif olarak çalışan API'de `POST /v1/accounts` ile hesap ekleyip `POST /v1/accounts/{account}/remove` ile kaldırabilirsiniz (yeni session'lar `<data_dir>/sessions/` altında oluşur; default hesap kaldırılamaz). Kök `Makefile` hedefleri: `make install`, `make run`, `make unit`, `make snapshot`.
 
+### İlk kurulum web ekranı (`/setup`)
+
+Hesap yoksa (veya `data/setup_token` varsa) sunucu açılışta tek seferlik bir kurulum token'ı üretir ve loga **bir kez** `http://127.0.0.1:8099/setup?token=<token>` yazar; bu linki tarayıcıda açın. Ekran sırasıyla Telegram API ID/API Hash (ve isteğe bağlı API anahtarı), hesap + telefon, kod/2FA veya QR ile giriş ve başarı ekranını (API anahtarı kopyalama, `/docs`) gösterir. Kurulum tamamlanınca `data/setup_token` silinir ve `/setup` kapanır; mevcut hesaplar varken setup kapalıdır ve `/docs` etkilenmez. Token yalnızca bu tek linkte/logda görünür; health/OpenAPI'ye sızmaz. Docker'da linki `bash docker.sh logs -f api` (veya `bash docker.sh logs api`) çıktısında bulabilirsiniz.
+
 ### Docker ile çalıştırma (opsiyonel)
 
 Yerel kurulum (`install.sh` + `run.sh`) aynen geçerlidir; Docker opsiyonel bir alternatiftir (`Dockerfile`, `compose.yaml`, `.dockerignore`). Repo kökünden:
@@ -74,7 +78,7 @@ cp -n telegram-api/.env.example telegram-api/.env
 # accounts.json API ile de güncellenebilir: POST /v1/accounts, POST /v1/accounts/{account}/remove
 # Volume dizinlerini ve UID/GID seçimini docker.sh otomatik yapar:
 bash docker.sh up -d --build
-bash docker.sh logs -f api
+bash docker.sh logs -f api     # ilk kurulumda logdaki /setup?token=... linkini açın
 curl -s http://127.0.0.1:8099/v1/health | python3 -m json.tool   # http://127.0.0.1:8099/docs
 bash docker.sh down
 ```
@@ -100,7 +104,7 @@ bash docker.sh down
 - 130 MB indirme tamamlanana kadar değil, başlat+iptal ile doğrulandı; foto indirme canlı test edilmedi.
 - Webhook secret DB'de düz metin (HMAC için); SSRF engeli yok (yerel kullanım); at-least-once teslimat.
 - `as=document` + mp4'te Telegram kendi kapağını üretebilir; c=8'de ara sıra 2 sn `FLOOD_WAIT`.
-- **Web arayüzü yoktur**; tarayıcıdan dosya yükleme (multipart) eklenmedi.
+- **Kalıcı panel yoktur**; yalnızca ilk kurulum için tek seferlik yerel `/setup` ekranı vardır (tarayıcıdan dosya yükleme/multipart eklenmedi).
 - **Forward:** tek mesaj (`POST /v1/forward`) veya 1..50 öğeli toplu forward (`POST /v1/forward/bulk`; atomik preflight + öğe bazlı idempotency); `ChatForwardsRestrictedError` canlı test edilemedi (`FORWARD_NOT_ALLOWED`), forum `topic` ile iletim grup yazmadan doğrulanamadı; `me`→`me` forward'ında Telegram `fwd_from` başlığı döndürmediğinden `author_hidden=false` dalı ancak grup→`me` ile görülebilir; farklı link yazımıyla aynı idempotency anahtarı 409 verir.
 - **Albüm:** Telegram `sendMultiMedia` homojen medya grubu ister; video + `.srt` aynı grupta kabul edilmez (`MEDIA_INVALID`) — tek job'da video mesajı + `.srt` belgesi ardışık gider (`grouped=false`, `groups` alanı), ikinci upload job'ı/kuyruk beklemesi yoktur. Homojen öğeler (2 video veya 2 belge) `grouped=true` olur. Altyazının Telegram istemcisinde videoya otomatik bağlandığı doğrulanmadı/vaat edilmez. Çok koşullu albümde retry aynı isteği yeni job olarak çalıştırır (tüm öğeleri yeniden yükler, ilk koşuyu tekrar gönderir → çift mesaj riski, dedupe yok); koşular arasında iptal önceki koşuların mesajlarını geri alamaz; `result.groups` yalnızca başarılı (`done`) job'da vardır, `failed`/`canceled` job'da `result` yoktur (`null`) — kısmi gönderimde hangi mesajların gittiğini `GET /v1/messages` ile kontrol edin. Öğeler sırayla yüklenir, dry-run yoktur, foto öğesi ayrı tip değildir (doküman gider).
 

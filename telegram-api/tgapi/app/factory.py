@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from contextlib import asynccontextmanager
 from typing import Any
@@ -12,6 +13,7 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 
 from ..api.router import build_public_router, build_router
+from ..api.routes import setup as setup_routes
 from ..config.settings import VERSION, Config, load_config
 from ..domain.envelopes import error_envelope
 from ..events.dispatcher import WebhookDispatcher
@@ -19,6 +21,7 @@ from ..persistence.database import Database
 from ..persistence.repositories import Repositories
 from ..security import request_ids
 from ..security.locks import FileLock, LockBusyError
+from ..services import setup_service
 from ..telegram.manager import TelegramManager
 from ..uploads.engine import aes_backend
 from ..workers.worker import JobWorker
@@ -46,12 +49,37 @@ Telegram kullanıcı hesabı için yüksek hızlı dosya yükleme + mesaj/sohbet
 
 
 # --------------------------------------------------------------------------- yardımcılar
+_SETUP_TOKEN_QUERY_RE = re.compile(r"(/setup\?(?:[^\s\"']*&)?token=)[^&\s\"']+")
+
+
+class _SetupTokenRedactFilter(logging.Filter):
+    """Uvicorn access loglarında `/setup?token=...` sorgusundaki token'ı maskeler."""
+
+    @staticmethod
+    def _mask(value: Any) -> Any:
+        if isinstance(value, str):
+            return _SETUP_TOKEN_QUERY_RE.sub(r"\1***", value)
+        return value
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = self._mask(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(self._mask(arg) for arg in record.args)
+        elif isinstance(record.args, dict):
+            record.args = {key: self._mask(value) for key, value in record.args.items()}
+        return True
+
+
 def _configure_logging() -> None:
     """tgapi loglarını INFO seviyesinde yapılandırır; Telethon gürültüsünü kısar."""
     root = logging.getLogger()
     if not root.handlers:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("tgapi").setLevel(logging.INFO)
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(existing, _SetupTokenRedactFilter) for existing in access_logger.filters):
+        access_logger.addFilter(_SetupTokenRedactFilter())
     for name in ("telethon", "telethon.client", "telethon.network", "telethon.session", "telethon.extensions"):
         logging.getLogger(name).setLevel(logging.WARNING)
 
@@ -81,6 +109,9 @@ async def lifespan(app: FastAPI):
         ) from exc
     app.state.server_lock = server_lock
 
+    # İlk kurulum: hesaplar yoksa veya setup_token varsa aktif; URL lifecycle başında bir kez loglanır.
+    setup_service.initialize_setup(app, config)
+
     database: Database | None = None
     repos: Repositories | None = None
     manager: TelegramManager | None = None
@@ -90,7 +121,14 @@ async def lifespan(app: FastAPI):
         database = Database(config.data_dir / "tgapi.sqlite3")
         database.init()
         repos = Repositories(database)
-        manager = TelegramManager(config)
+        try:
+            manager = TelegramManager(config)
+        except RuntimeError:
+            # İlk kurulumda hesap henüz yok; setup modu aktifse boş hesapla devam et.
+            if not (app.state.setup_enabled and not setup_service.has_configured_accounts(config.accounts_file)):
+                raise
+            manager = setup_service.create_empty_manager(config)
+            logger.info("Kurulum modu: hesap tanımı yok; boş hesapla başlatıldı.")
         dispatcher = WebhookDispatcher(repos.webhooks, repos.deliveries, repos.jobs)
         worker = JobWorker(
             config,
@@ -186,6 +224,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     app.state.worker = None
     app.state.dispatcher = None
     app.state.server_lock = None
+    app.state.setup_enabled = False
+    app.state.setup_token = None
     app.state.started_at = time.time()
 
     register_exception_handlers(app, logger)
@@ -206,6 +246,8 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     app.include_router(build_public_router())
     app.include_router(build_router())
+    # Setup ekranı API anahtarı istemez; kendi X-Setup-Token kapısı vardır ve OpenAPI dışıdır.
+    app.include_router(setup_routes.router, include_in_schema=False)
 
     # OpenAPI: health anahtarsız (`security: []`); korumalı uçlarda Security bağımlılıkları
     # `components.securitySchemes` (ApiKeyAuth + BearerAuth) ve operation `security` üretir.

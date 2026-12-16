@@ -12,8 +12,24 @@ Kısa özet: [llms.txt](../llms.txt).
 > ve medya meta verisi** (§8b); **Wave 1: hesap ekleme/kaldırma + kod/2FA/QR login/logout/status, mesaj düzenleme/silme/reaction, sohbet yönetimi (join/leave/participants/invite/pin + forum konu create/edit), toplu forward (`POST /v1/forward/bulk`)** (§8c)
 > da vardır. HTTP `DELETE` metodu yoktur; **mesaj silme yalnız açık kullanıcı
 > isteğiyle `POST /v1/messages/delete` ile ve geri alınamaz** (test/otomasyon
-> kendi kendine silmez). **Web arayüzü (panel) yoktur/kapsam dışıdır** —
-> kullanım REST/OpenAPI + CLI + MCP'dir.
+> kendi kendine silmez). **Kalıcı web paneli yoktur/kapsam dışıdır** — günlük
+> kullanım REST/OpenAPI + CLI + MCP'dir. İlk kurulum için tek seferlik yerel
+> `/setup` ekranı vardır (aşağıda §1.1); `/setup/api/*` API anahtarı yerine
+> `X-Setup-Token` ister ve OpenAPI'de (40 yol / 46 işlem) görünmez.
+
+### 1.1 İlk kurulum ekranı (yalnız ilk kurulum)
+
+- `accounts.json` boş/eksikse veya `data/setup_token` varsa sunucu açılışta tek
+  seferlik bir token üretir ve **loga bir kez**
+  `http://127.0.0.1:8099/setup?token=<token>` yazar (Docker: `bash docker.sh logs api`).
+- Tarayıcıda bu linki açın: (1) Telegram API ID/API Hash + isteğe bağlı API
+  anahtarı, (2) hesap adı + telefon, (3) kod ve 2FA şifresi, (4) QR ile giriş
+  alternatifi (`tg://login?...` bağlantısı ve durum takibi), (5) başarı ekranı
+  (API anahtarı, `/docs`, CLI/MCP örnekleri).
+- Kurulum tamamlanınca `data/setup_token` silinir, `/setup` kapanır ve mevcut
+  kurulumlarda olduğu gibi `/docs` çalışmaya devam eder. Token yalnızca bu
+  log satırında ve tamamlama yanıtındaki API anahtarında görünür; health veya
+  OpenAPI'ye sızmaz.
 
 ---
 

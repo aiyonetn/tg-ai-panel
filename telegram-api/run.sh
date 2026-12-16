@@ -12,6 +12,10 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
 # --- .env yükle: yalnızca ortamda tanımlı OLMAYAN değişkenleri export et (env > .env) ---
+# TGAPI_API_KEY bilinçli olarak export EDİLMEZ: load_config onu APP_ENV_FILE (.env)
+# üzerinden okur. Böylece setup ekranı .env'deki anahtarı gerçek shell ortam değişkeni
+# sanıp "değiştirilemez" saymaz. Kullanıcının gerçek shell ortam değişkeni varsa
+# zaten süreç ortamında korunur ve APP_ENV_FILE'a göre önceliklidir.
 if [ -f .env ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
@@ -27,6 +31,9 @@ if [ -f .env ]; then
     key="${key%"${key##*[![:space:]]}"}"
     key="${key#"${key%%[![:space:]]*}"}"
     [ -z "$key" ] && continue
+    if [ "$key" = "TGAPI_API_KEY" ]; then
+      continue
+    fi
     # baştaki/sondaki tırnakları soy
     case "$value" in
       \"*\") value="${value#\"}"; value="${value%\"}" ;;

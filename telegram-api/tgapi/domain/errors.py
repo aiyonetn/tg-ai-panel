@@ -50,6 +50,10 @@ ERROR_SPECS: dict[str, tuple[int, bool]] = {
     "LOGIN_FAILED": (400, False),
     "PASSWORD_REQUIRED": (400, False),
     "RATE_LIMITED": (429, True),
+    # İlk kurulum web ekranı (setup) hataları
+    "SETUP_WRITE_FAILED": (503, False),
+    "SETUP_CLOSED": (404, False),
+    "SETUP_TOKEN_INVALID": (403, False),
 }
 
 CANCELED_ERROR: dict[str, Any] = {

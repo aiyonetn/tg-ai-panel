@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>TG AI Panel — Kurulum</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f6fb;
+    --card: #ffffff;
+    --text: #172033;
+    --muted: #5a6478;
+    --border: #d9e0ee;
+    --accent: #2563eb;
+    --accent-text: #ffffff;
+    --ok-bg: #e7f7ee;
+    --ok-text: #145c34;
+    --err-bg: #fdecec;
+    --err-text: #9b1c1c;
+    --warn-bg: #fff6e5;
+    --warn-text: #7a4a00;
+    --input-bg: #ffffff;
+    --code-bg: #eef2fa;
+    --shadow: 0 10px 30px rgba(23, 32, 51, 0.08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1420;
+      --card: #171e2e;
+      --text: #edf1fa;
+      --muted: #a5b0c6;
+      --border: #2c3850;
+      --accent: #5b8cff;
+      --accent-text: #08101f;
+      --ok-bg: #123223;
+      --ok-text: #a7f3c8;
+      --err-bg: #3a1719;
+      --err-text: #ffc0c0;
+      --warn-bg: #3a2c12;
+      --warn-text: #ffe0a3;
+      --input-bg: #111827;
+      --code-bg: #0d1320;
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    line-height: 1.5;
+    padding: 16px;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  header { margin: 12px 0 18px; }
+  h1 { font-size: clamp(1.45rem, 4vw, 1.9rem); margin: 0 0 6px; letter-spacing: -0.01em; }
+  .subtitle { color: var(--muted); margin: 0; font-size: 0.95rem; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 18px;
+    margin: 14px 0;
+    box-shadow: var(--shadow);
+  }
+  .step-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; }
+  .step-num {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 28px; height: 28px; border-radius: 50%;
+    background: var(--accent); color: var(--accent-text);
+    font-weight: 700; font-size: 0.9rem; flex: 0 0 auto;
+  }
+  h2 { font-size: 1.08rem; margin: 0; }
+  h3 { font-size: 1rem; margin: 18px 0 8px; }
+  .hint { color: var(--muted); font-size: 0.88rem; margin: 4px 0 12px; }
+  label { display: block; font-weight: 600; font-size: 0.92rem; margin: 12px 0 5px; }
+  input[type="text"], input[type="password"], input[type="tel"] {
+    width: 100%;
+    padding: 11px 12px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--input-bg);
+    color: var(--text);
+    font: inherit;
+    min-height: 44px;
+  }
+  input:focus-visible, button:focus-visible, a:focus-visible {
+    outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    outline-offset: 2px;
+  }
+  input:disabled { opacity: 0.65; cursor: not-allowed; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 560px) {
+    .row { grid-template-columns: 1fr; gap: 0; }
+    .card { padding: 15px; }
+    body { padding: 10px; }
+  }
+  .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
+  button {
+    font: inherit;
+    font-weight: 650;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    padding: 10px 15px;
+    min-height: 42px;
+    cursor: pointer;
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+  button.secondary { background: transparent; color: var(--text); border-color: var(--border); }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  .badge {
+    display: inline-block; font-size: 0.78rem; font-weight: 650;
+    padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .badge.ok { background: var(--ok-bg); color: var(--ok-text); border-color: transparent; }
+  .badge.missing { background: var(--warn-bg); color: var(--warn-text); border-color: transparent; }
+  .alert { border-radius: 10px; padding: 10px 12px; margin: 12px 0; font-size: 0.92rem; overflow-wrap: anywhere; }
+  .alert.info { background: var(--code-bg); }
+  .alert.ok { background: var(--ok-bg); color: var(--ok-text); }
+  .alert.err { background: var(--err-bg); color: var(--err-text); }
+  .alert.warn { background: var(--warn-bg); color: var(--warn-text); }
+  a { color: var(--accent); overflow-wrap: anywhere; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  code { background: var(--code-bg); padding: 2px 5px; border-radius: 5px; font-size: 0.9em; }
+  .key-box {
+    display: flex; gap: 8px; align-items: stretch; flex-wrap: wrap; margin: 8px 0 6px;
+  }
+  .key-box code {
+    flex: 1 1 260px; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--border);
+    background: var(--code-bg); font-size: 0.92rem; overflow-wrap: anywhere; user-select: all;
+  }
+  pre {
+    background: var(--code-bg); border: 1px solid var(--border); border-radius: 9px;
+    padding: 11px 12px; overflow-x: auto; font-size: 0.85rem; margin: 8px 0;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .qr-link { display: inline-block; margin: 8px 0; font-weight: 600; }
+  .qr-status { color: var(--muted); font-size: 0.9rem; margin: 6px 0 0; overflow-wrap: anywhere; }
+  .hidden { display: none !important; }
+  footer { color: var(--muted); font-size: 0.82rem; text-align: center; margin: 18px 0 8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>TG AI Panel — Kurulum</h1>
+    <p class="subtitle">İlk kurulum ekranı: Telegram API bilgileri, hesap girişi ve API anahtarı. Bu sayfa yalnızca kurulum açıkken çalışır.</p>
+  </header>
+
+  <div id="alert" class="alert hidden" role="status" aria-live="polite"></div>
+
+  <section id="tokenMissing" class="card hidden">
+    <h2>Kurulum bağlantısı gerekli</h2>
+    <p class="hint">Kurulum linkini konsoldan kullanın. Sunucu logunda bir kez yazdırılan <code>/setup?token=...</code> adresini tarayıcıda açın.</p>
+  </section>
+
+  <section id="setupClosed" class="card hidden">
+    <h2>Kurulum tamamlanmış</h2>
+    <p class="hint" id="closedDetail">Kurulum ekranı kapatıldı. API dokümantasyonuna geçebilirsiniz.</p>
+    <div class="actions">
+      <a href="/docs">API Dokümantasyonu (/docs)</a>
+    </div>
+  </section>
+
+  <div id="setupSteps" class="hidden">
+    <section class="card" id="step1">
+      <div class="step-head">
+        <span class="step-num">1</span>
+        <h2>Telegram API bilgileri</h2>
+      </div>
+      <p class="hint">API ID ve API Hash değerlerini my.telegram.org üzerinden alabilirsiniz. API anahtarı boş bırakılırsa mevcut/otomatik anahtar korunur.</p>
+      <div class="hint">
+        Durum:
+        <span id="badgeApiId" class="badge">API ID</span>
+        <span id="badgeApiHash" class="badge">API Hash</span>
+        <span id="badgeApiKey" class="badge">API anahtarı</span>
+      </div>
+      <form id="settingsForm" novalidate>
+        <div class="row">
+          <div>
+            <label for="api_id">API ID</label>
+            <input id="api_id" name="api_id" type="text" inputmode="numeric" autocomplete="off" placeholder="Örn. 1234567" required>
+          </div>
+          <div>
+            <label for="api_hash">API Hash</label>
+            <input id="api_hash" name="api_hash" type="text" autocomplete="off" spellcheck="false" placeholder="32 karakterlik API hash" required>
+          </div>
+        </div>
+        <label for="api_key">API anahtarı (isteğe bağlı)</label>
+        <input id="api_key" name="api_key" type="password" autocomplete="new-password" spellcheck="false" placeholder="Boş bırakırsanız mevcut/otomatik anahtar korunur">
+        <p class="hint" id="apiKeyHelp">Bu alan yalnızca API anahtarını değiştirmek isterseniz doldurulur (en az 8 karakter). Değerler yalnızca sunucudaki yapılandırma dosyalarına yazılır.</p>
+        <div class="actions">
+          <button type="submit" id="saveSettingsBtn">Kaydet</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card" id="step2">
+      <div class="step-head">
+        <span class="step-num">2</span>
+        <h2>Hesap ve telefon</h2>
+      </div>
+      <p class="hint">Önce hesap tanımlanır (session <code>data/sessions/&lt;hesap&gt;</code> altında oluşur), sonra Telegram doğrulama kodu gönderilir.</p>
+      <label for="account">Hesap adı</label>
+      <input id="account" name="account" type="text" value="default" autocomplete="off" spellcheck="false" maxlength="64">
+      <label for="phone">Telefon numarası</label>
+      <input id="phone" name="phone" type="tel" autocomplete="off" inputmode="tel" placeholder="+905551112233">
+      <div class="actions">
+        <button type="button" id="sendCodeBtn">Kod gönder</button>
+        <button type="button" class="secondary" id="qrBtn">QR ile giriş</button>
+      </div>
+      <p class="hint" id="accountHint"></p>
+
+      <div id="qrBox" class="hidden">
+        <div class="step-head" style="margin-top:16px">
+          <span class="step-num">4</span>
+          <h2>QR ile giriş (alternatif)</h2>
+        </div>
+        <a id="qrLink" class="qr-link" href="tg://login" target="_blank" rel="noopener noreferrer">QR bağlantısı</a>
+        <p id="qrStatus" class="qr-status">QR girişi bekleniyor...</p>
+      </div>
+    </section>
+
+    <section class="card hidden" id="step3">
+      <div class="step-head">
+        <span class="step-num">3</span>
+        <h2>Kod ve iki adımlı doğrulama (2FA)</h2>
+      </div>
+      <p class="hint">Telegram uygulamasına gelen kodu girin. Hesapta 2FA açıksa 2FA şifrenizi de yazın.</p>
+      <label for="code">Doğrulama kodu</label>
+      <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Örn. 12345">
+      <label for="password">2FA şifresi (gerekiyorsa)</label>
+      <input id="password" name="password" type="password" autocomplete="off" placeholder="İki adımlı doğrulama şifresi">
+      <div class="actions">
+        <button type="button" id="verifyBtn">Doğrula</button>
+      </div>
+    </section>
+
+    <section class="card hidden" id="stepSuccess">
+      <div class="step-head">
+        <span class="step-num">5</span>
+        <h2>Kurulum tamamlandı</h2>
+      </div>
+      <p class="hint">Hesap yetkili. Aşağıdaki API anahtarını güvenli bir yere kaydedin; bu anahtar bir daha bu ekranda gösterilmez.</p>
+      <h3>API anahtarı</h3>
+      <div class="key-box">
+        <code id="apiKeyOutput"></code>
+        <button type="button" id="copyKeyBtn" class="secondary">Kopyala</button>
+      </div>
+      <p class="hint" id="copyStatus"></p>
+      <h3>Bağlantılar</h3>
+      <p>
+        <a id="docsLink" href="/docs">Swagger dokümantasyonu: /docs</a>
+        &nbsp;·&nbsp;
+        <a id="openapiLink" href="/openapi.json">OpenAPI: /openapi.json</a>
+      </p>
+      <h3>CLI / MCP örnekleri</h3>
+      <pre>python -m clients.tgapi_client health
+python -m clients.tgapi_mcp --help</pre>
+      <p class="hint">İstemciler API anahtarını <code>TGAPI_API_KEY</code> ortam değişkeninden veya <code>telegram-api/.env</code> dosyasından okur.</p>
+    </section>
+  </div>
+
+  <footer>TG AI Panel yerel kurulum ekranı · Kurulum tamamlanınca bu sayfa kapanır.</footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var token = new URLSearchParams(window.location.search).get("token") || "";
+  var state = {
+    token: token,
+    account: null,
+    qrLoginId: null,
+    qrTimer: null
+  };
+
+  function el(id) { return document.getElementById(id); }
+
+  function ApiError(code, message, status) {
+    this.name = "ApiError";
+    this.code = code || "ERROR";
+    this.message = message || "İstek başarısız.";
+    this.status = status || 0;
+  }
+  ApiError.prototype = Object.create(Error.prototype);
+
+  function showAlert(kind, message) {
+    var box = el("alert");
+    box.className = "alert " + kind;
+    box.textContent = message;
+    box.classList.remove("hidden");
+  }
+  function clearAlert() {
+    var box = el("alert");
+    box.className = "alert hidden";
+    box.textContent = "";
+  }
+  function showNotice(message) { showAlert("ok", message); }
+  function showWarn(message) { showAlert("warn", message); }
+  function showError(message) { showAlert("err", message); }
+
+  function isSetupClosedError(err) {
+    return !!err && (err.code === "SETUP_CLOSED" || err.code === "SETUP_TOKEN_INVALID");
+  }
+
+  function friendlyError(err) {
+    var code = err && err.code ? err.code : "";
+    var message = err && err.message ? err.message : "Beklenmeyen bir hata oluştu.";
+    if (code === "NETWORK") return "Sunucuya ulaşılamadı. Sunucunun çalıştığından ve adresin doğru olduğundan emin olun.";
+    if (code === "SETUP_TOKEN_INVALID") return "Kurulum anahtarı geçersiz veya eksik. Kurulum linkini konsoldan tekrar alın.";
+    if (code === "SETUP_CLOSED") return "Kurulum ekranı kapatılmış. /docs adresinden API dokümantasyonuna geçebilirsiniz.";
+    if (code === "ACCOUNT_EXISTS") return "Bu hesap adı zaten tanımlı. Farklı bir hesap adı deneyin veya mevcut hesapla devam edin.";
+    if (code === "ACCOUNT_BUSY") return "Hesap işlemi sürüyor; kısa bir süre sonra tekrar deneyin.";
+    if (code === "ACCOUNT_UNKNOWN") return "Hesap tanımlı değil. Önce hesabı oluşturun.";
+    if (code === "PASSWORD_REQUIRED") return "Bu hesap iki adımlı doğrulama (2FA) istiyor. 2FA şifrenizi girip tekrar doğrulayın.";
+    if (code === "LOGIN_FAILED") return "Kod veya 2FA şifresi geçersiz ya da süresi doldu. Kodu kontrol edip tekrar deneyin.";
+    if (code === "RATE_LIMITED" || code === "FLOOD_WAIT") return "Çok fazla deneme yapıldı. Kısa bir süre bekleyip tekrar deneyin.";
+    if (code === "VALIDATION_ERROR") return message;
+    if (code === "ACCOUNT_NOT_AUTHORIZED") return "Hesap henüz yetkili değil. Girişi tamamladıktan sonra tekrar deneyin.";
+    // Diğer 403/404 (ör. PATH_NOT_ALLOWED, QR login_id NOT_FOUND) gerçek sunucu mesajını gösterir.
+    return message;
+  }
+
+  function showClosed(detail) {
+    stopQr();
+    el("setupSteps").classList.add("hidden");
+    el("tokenMissing").classList.add("hidden");
+    el("setupClosed").classList.remove("hidden");
+    el("closedDetail").textContent = detail || "Kurulum ekranı kapatıldı. API dokümantasyonuna geçebilirsiniz.";
+  }
+
+  async function api(path, options) {
+    options = options || {};
+    var headers = { "X-Setup-Token": token };
+    var init = { method: options.method || "GET", headers: headers };
+    if (options.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(options.body);
+    }
+    var resp;
+    try {
+      resp = await fetch("/setup/api" + path, init);
+    } catch (_) {
+      throw new ApiError("NETWORK", "Sunucuya ulaşılamadı.", 0);
+    }
+    var payload = null;
+    try { payload = await resp.json(); } catch (_) { payload = null; }
+    if (!resp.ok) {
+      var details = payload && payload.error ? payload.error : {};
+      throw new ApiError(details.code || ("HTTP_" + resp.status), details.message || ("İstek başarısız (" + resp.status + ")."), resp.status);
+    }
+    if (payload && typeof payload === "object" && Object.prototype.hasOwnProperty.call(payload, "data")) {
+      return payload.data;
+    }
+    return payload;
+  }
+
+  function stopQr() {
+    if (state.qrTimer !== null) {
+      clearTimeout(state.qrTimer);
+      state.qrTimer = null;
+    }
+    state.qrLoginId = null;
+  }
+
+  function setBadge(id, configured, label) {
+    var badge = el(id);
+    badge.textContent = label + ": " + (configured ? "kayıtlı" : "eksik");
+    badge.className = "badge " + (configured ? "ok" : "missing");
+  }
+
+  function updateStatusBadges(st) {
+    setBadge("badgeApiId", !!st.api_id_configured, "API ID");
+    setBadge("badgeApiHash", !!st.api_hash_configured, "API Hash");
+    setBadge("badgeApiKey", !!st.api_key_configured, "API anahtarı");
+  }
+
+  function updateApiKeyHelp(st) {
+    var help = el("apiKeyHelp");
+    var input = el("api_key");
+    if (!help || !input) return;
+    if (st && st.api_key_editable === false) {
+      var src = st.api_key_source || "env";
+      var reason = src === "env"
+        ? "gerçek ortam değişkeninden (TGAPI_API_KEY)"
+        : (src === "file" ? "salt-okunur .env dosyasından" : "mevcut yapılandırmadan");
+      help.textContent = "API anahtarı " + reason + " geliyor ve buradan kalıcı olarak değiştirilemez (kaynak: " + src + "). API anahtarı alanı bu nedenle devre dışıdır; boş bırakıldığında diğer ayarlar kaydedilir. Değiştirmek için .env dosyasını düzenleyin veya ortam değişkenini kaldırın.";
+      input.disabled = true;
+      input.value = "";
+      input.placeholder = "Bu kurulumda değiştirilemez (kaynak: " + src + ")";
+    } else {
+      input.disabled = false;
+      help.textContent = "Bu alan yalnızca API anahtarını değiştirmek isterseniz doldurulur (en az 8 karakter). Boş bırakırsanız mevcut/otomatik anahtar korunur ve diğer ayarlar kaydedilir.";
+      input.placeholder = "Boş bırakırsanız mevcut/otomatik anahtar korunur";
+    }
+  }
+
+  function validAccount(account) {
+    return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(account);
+  }
+
+  function currentAccount() {
+    var raw = (el("account").value || "").trim();
+    return raw || "default";
+  }
+
+  async function ensureAccount(account) {
+    if (!validAccount(account)) {
+      throw new ApiError("VALIDATION_ERROR", "Hesap adı harf/rakam ile başlamalı; harf, rakam, '_', '-', '.' içermelidir (en fazla 64 karakter).", 0);
+    }
+    try {
+      await api("/account", { method: "POST", body: { id: account, label: account } });
+      el("accountHint").textContent = "Hesap oluşturuldu: " + account;
+    } catch (err) {
+      if (isSetupClosedError(err) || err.code === "NETWORK") throw err;
+      if (err.code !== "ACCOUNT_EXISTS") throw err;
+      el("accountHint").textContent = "Mevcut hesap kullanılıyor: " + account;
+    }
+    state.account = account;
+  }
+
+  function clearSecrets() {
+    el("code").value = "";
+    el("password").value = "";
+  }
+
+  async function completeSetup(account) {
+    var data = await api("/complete", { method: "POST", body: { account: account } });
+    stopQr();
+    clearSecrets();
+    el("apiKeyOutput").textContent = data.api_key || "";
+    el("copyStatus").textContent = "";
+    el("docsLink").href = data.docs_url || "/docs";
+    el("openapiLink").href = data.openapi_url || "/openapi.json";
+    el("step1").classList.add("hidden");
+    el("step2").classList.add("hidden");
+    el("step3").classList.add("hidden");
+    el("stepSuccess").classList.remove("hidden");
+    clearAlert();
+    showNotice("Kurulum tamamlandı. API anahtarını kopyalayıp güvenli bir yerde saklayın.");
+  }
+
+  function handleFailure(err, prefix) {
+    if (isSetupClosedError(err)) {
+      showClosed(err.code === "SETUP_TOKEN_INVALID"
+        ? "Kurulum anahtarı geçersiz veya kurulum tamamlanmış. Linki konsoldan tekrar açın."
+        : "Kurulum tamamlanmış. API dokümantasyonuna geçebilirsiniz.");
+      return true;
+    }
+    showError((prefix ? prefix + " " : "") + friendlyError(err));
+    return false;
+  }
+
+  async function pollQr(account, loginId) {
+    if (state.qrLoginId !== loginId) return;
+    try {
+      var st = await api("/login/qr/" + encodeURIComponent(account) + "/" + encodeURIComponent(loginId));
+      if (state.qrLoginId !== loginId) return;
+      if (st.status === "pending") {
+        el("qrStatus").textContent = "QR girişi bekleniyor... Bağlantıya tıklayıp Telegram'da onaylayın.";
+        if (st.url) {
+          el("qrLink").href = st.url;
+          el("qrLink").textContent = st.url;
+        }
+        state.qrTimer = setTimeout(function () { pollQr(account, loginId); }, 2000);
+      } else if (st.status === "authorized") {
+        stopQr();
+        clearSecrets();
+        showNotice("QR girişi onaylandı. Kurulum tamamlanıyor...");
+        try {
+          await completeSetup(st.account || account);
+        } catch (err) {
+          handleFailure(err, "Kurulum tamamlanamadı.");
+        }
+      } else if (st.status === "expired") {
+        stopQr();
+        el("qrStatus").textContent = "QR süresi doldu. \"QR ile giriş\" butonuyla yeniden deneyin.";
+        showWarn("QR kodunun süresi doldu. Yeniden QR girişi başlatabilirsiniz.");
+      } else {
+        stopQr();
+        var detail = st.error ? (": " + st.error) : "";
+        el("qrStatus").textContent = "QR girişi başarısız" + detail;
+        showError("QR girişi tamamlanamadı" + detail + ". QR ile yeniden deneyebilir veya telefon koduyla giriş yapabilirsiniz.");
+      }
+    } catch (err) {
+      if (isSetupClosedError(err)) {
+        handleFailure(err, "");
+        return;
+      }
+      stopQr();
+      el("qrStatus").textContent = "QR durumu alınamadı: " + friendlyError(err);
+      showError("QR durumu alınamadı: " + friendlyError(err));
+    }
+  }
+
+  async function init() {
+    // Sayfa yenilendiğinde hassas alanlar tarayıcı form geri yüklemesinden bağımsız sıfırlanır.
+    ["phone", "code", "password", "api_hash", "api_key"].forEach(function (id) {
+      var input = el(id);
+      if (input) input.value = "";
+    });
+    if (!token) {
+      el("tokenMissing").classList.remove("hidden");
+      return;
+    }
+    clearAlert();
+    try {
+      var st = await api("/status");
+      if (!st.setup_enabled) {
+        showClosed();
+        return;
+      }
+      updateStatusBadges(st);
+      updateApiKeyHelp(st);
+      if (st.accounts && st.accounts.length) {
+        el("accountHint").textContent = "Tanımlı hesaplar: " + st.accounts.join(", ");
+      }
+      el("setupSteps").classList.remove("hidden");
+    } catch (err) {
+      handleFailure(err, "");
+    }
+  }
+
+  el("settingsForm").addEventListener("submit", async function (ev) {
+    ev.preventDefault();
+    clearAlert();
+    var apiId = (el("api_id").value || "").trim();
+    var apiHash = (el("api_hash").value || "").trim();
+    var apiKey = (el("api_key").value || "").trim();
+    if (!/^\d+$/.test(apiId) || Number(apiId) <= 0) {
+      showError("API ID pozitif bir tam sayı olmalıdır.");
+      el("api_id").focus();
+      return;
+    }
+    if (!apiHash) {
+      showError("API Hash boş olamaz.");
+      el("api_hash").focus();
+      return;
+    }
+    if (apiKey && apiKey.length < 8) {
+      showError("API anahtarı en az 8 karakter olmalıdır. Boş bırakırsanız mevcut anahtar korunur.");
+      el("api_key").focus();
+      return;
+    }
+    var body = { api_id: apiId, api_hash: apiHash };
+    if (apiKey) body.api_key = apiKey;
+    var btn = el("saveSettingsBtn");
+    btn.disabled = true;
+    try {
+      var res = await api("/settings", { method: "POST", body: body });
+      updateStatusBadges(res);
+      el("api_hash").value = "";
+      el("api_key").value = "";
+      showNotice("Telegram API bilgileri kaydedildi.");
+    } catch (err) {
+      handleFailure(err, "API bilgileri kaydedilemedi.");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  el("sendCodeBtn").addEventListener("click", async function () {
+    clearAlert();
+    var account = currentAccount();
+    var phone = (el("phone").value || "").trim();
+    if (!phone || phone.replace(/[^0-9]/g, "").length < 5) {
+      showError("Telefon numarasını ülke koduyla birlikte girin (ör. +905551112233).");
+      el("phone").focus();
+      return;
+    }
+    var btn = el("sendCodeBtn");
+    btn.disabled = true;
+    try {
+      await ensureAccount(account);
+      var res = await api("/login/send-code", { method: "POST", body: { account: account, phone: phone } });
+      state.account = res.account || account;
+      el("step3").classList.remove("hidden");
+      showNotice("Doğrulama kodu Telegram'a gönderildi. Kodu girip \"Doğrula\" butonuna basın.");
+      el("code").focus();
+    } catch (err) {
+      handleFailure(err, "Kod gönderilemedi.");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  el("verifyBtn").addEventListener("click", async function () {
+    clearAlert();
+    var account = state.account || currentAccount();
+    var code = (el("code").value || "").trim();
+    var password = el("password").value || "";
+    if (!code) {
+      showError("Doğrulama kodu boş olamaz.");
+      el("code").focus();
+      return;
+    }
+    var body = { account: account, code: code };
+    if (password.length > 0) body.password = password;
+    var btn = el("verifyBtn");
+    btn.disabled = true;
+    try {
+      var res = await api("/login/verify", { method: "POST", body: body });
+      if (res && res.authorized === false) {
+        showWarn("Giriş henüz doğrulanmadı. Kodu ve 2FA şifresini kontrol edip tekrar deneyin.");
+        return;
+      }
+      showNotice("Kod doğrulandı. Kurulum tamamlanıyor...");
+      await completeSetup(account);
+    } catch (err) {
+      if (err && err.code === "PASSWORD_REQUIRED") {
+        el("step3").classList.remove("hidden");
+        el("password").focus();
+        showWarn(friendlyError(err));
+      } else if (err && err.code === "LOGIN_FAILED") {
+        el("code").focus();
+        showError(friendlyError(err));
+      } else {
+        handleFailure(err, "Doğrulama başarısız.");
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  el("qrBtn").addEventListener("click", async function () {
+    clearAlert();
+    var account = currentAccount();
+    stopQr();
+    var btn = el("qrBtn");
+    btn.disabled = true;
+    try {
+      await ensureAccount(account);
+      var res = await api("/login/qr/start", { method: "POST", body: { account: account } });
+      state.account = account;
+      state.qrLoginId = res.login_id;
+      el("qrBox").classList.remove("hidden");
+      el("qrLink").href = res.url;
+      el("qrLink").textContent = res.url;
+      el("qrStatus").textContent = "QR girişi bekleniyor... Bağlantıya tıklayıp Telegram'da onaylayın." + (res.expires_at ? (" (Son geçerlilik: " + res.expires_at + ")") : "");
+      showNotice("QR girişi başlatıldı. Aşağıdaki bağlantıyı Telegram'da açın.");
+      state.qrTimer = setTimeout(function () { pollQr(account, res.login_id); }, 1500);
+    } catch (err) {
+      if (!handleFailure(err, "QR girişi başlatılamadı.")) {
+        el("qrStatus").textContent = "QR girişi başlatılamadı.";
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  el("copyKeyBtn").addEventListener("click", async function () {
+    var key = el("apiKeyOutput").textContent || "";
+    if (!key) return;
+    try {
+      await navigator.clipboard.writeText(key);
+      el("copyStatus").textContent = "API anahtarı kopyalandı.";
+    } catch (_) {
+      var ta = document.createElement("textarea");
+      ta.value = key;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      el("copyStatus").textContent = ok ? "API anahtarı kopyalandı." : "Kopyalanamadı; anahtarı elle seçip kopyalayın.";
+    }
+  });
+
+  window.addEventListener("beforeunload", function () {
+    stopQr();
+  });
+
+  init();
+})();
+</script>
+</body>
+</html>
