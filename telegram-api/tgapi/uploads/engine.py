@@ -18,23 +18,20 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 import os
-import subprocess
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 from telethon import errors, helpers
 from telethon.crypto import aes as _aes
 from telethon.tl.functions.upload import SaveBigFilePartRequest, SaveFilePartRequest
-from telethon.tl.types import DocumentAttributeVideo, InputFile, InputFileBig
+from telethon.tl.types import InputFile, InputFileBig
 
-from .domain.errors import ApiError, FloodWaitExceeded, JobCanceled
-from .security import paths as path_utils
+from ..domain.errors import ApiError, FloodWaitExceeded, JobCanceled
 
 logger = logging.getLogger("tgapi.engine")
 
@@ -43,7 +40,6 @@ PART_SIZE_KB_DEFAULT = 512
 ALLOWED_PART_SIZES_KB = (128, 256, 512)
 MAX_PART_RETRIES = 6
 MAX_CONCURRENCY = 32
-VIDEO_EXTENSIONS = frozenset({".mp4", ".mkv", ".mov", ".webm", ".m4v", ".avi"})
 DEFAULT_MAX_PARTS = 8000
 DEFAULT_MAX_FLOOD_WAIT_S = 120
 
@@ -131,25 +127,6 @@ class UploadOutcome:
     flood_waits: int
     retries: int
     dry_run: bool = False
-
-
-@dataclass
-class MediaPlan:
-    """`as` / `thumbnail` kararları: video attribute'ları ve kapak yolu."""
-
-    is_video: bool = False
-    attributes: list[Any] = field(default_factory=list)
-    thumb: Path | None = None
-    generated_thumb: Path | None = None
-
-    def cleanup(self) -> None:
-        """Motorun ürettiği geçici kapağı siler (kullanıcı dosyasına dokunmaz)."""
-        if self.generated_thumb is not None:
-            try:
-                self.generated_thumb.unlink(missing_ok=True)
-            except OSError:
-                pass
-            self.generated_thumb = None
 
 
 # --------------------------------------------------------------------------- paralel upload
@@ -368,185 +345,3 @@ async def parallel_upload(
         retries=state["retries"],
         dry_run=bool(dry_run),
     )
-
-
-# --------------------------------------------------------------------------- medya hazırlığı
-def probe_video(path: str | Path) -> dict[str, int] | None:
-    """`ffprobe` ile ilk video akışının genişlik/yükseklik/süresini okur; olmazsa `None`."""
-    try:
-        proc = subprocess.run(
-            [
-                "ffprobe", "-v", "error", "-select_streams", "v:0",
-                "-show_entries", "stream=width,height:format=duration",
-                "-of", "json", str(path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    try:
-        payload = json.loads(proc.stdout or "{}")
-    except ValueError:
-        return None
-    streams = payload.get("streams") or []
-    if not streams:
-        return None
-    stream = streams[0] if isinstance(streams[0], dict) else {}
-    try:
-        width = int(stream.get("width") or 0)
-        height = int(stream.get("height") or 0)
-    except (TypeError, ValueError):
-        return None
-    if width <= 0 or height <= 0:
-        return None
-    try:
-        duration = int(round(float((payload.get("format") or {}).get("duration") or 0)))
-    except (TypeError, ValueError):
-        duration = 0
-    return {"width": width, "height": height, "duration": max(duration, 0)}
-
-
-def generate_thumbnail(path: str | Path, out_path: str | Path) -> Path | None:
-    """Videodan 1. saniyeden 320px genişlikte JPG kapak üretir; başarısızsa `None`."""
-    out = Path(out_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    for seek in ("1", "0"):
-        try:
-            subprocess.run(
-                [
-                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                    "-ss", seek, "-i", str(path), "-vframes", "1",
-                    "-vf", "scale=320:-2", "-q:v", "4", str(out),
-                ],
-                capture_output=True,
-                timeout=60,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        try:
-            if out.is_file() and out.stat().st_size > 0:
-                return out
-        except OSError:
-            return None
-    return None
-
-
-def prepare_media(
-    path: str | Path,
-    *,
-    as_mode: str = "auto",
-    thumbnail_mode: str = "auto",
-    supports_streaming: bool = True,
-    allowed_roots: list[Path] | None = None,
-    tmp_dir: str | Path | None = None,
-    job_id: str = "job",
-) -> MediaPlan:
-    """`as` ve `thumbnail` kurallarını uygular; video attribute'ları + kapağı hazırlar.
-
-    - `as=auto`: video uzantısı + `ffprobe` başarılıysa video; değilse doküman.
-    - `as=video`: `ffprobe` zorunlu; başarısızsa `VIDEO_METADATA_FAILED`.
-    - `as=document`: video attribute yok (`force_document=True` çağıran tarafta).
-    - `thumbnail=auto`: yalnızca video için ffmpeg kapağı (başarısızsa kapaksız devam).
-    - `thumbnail=none`: kapak yok. Yol: izinli kök altında olmalı (`validate_thumbnail_path`).
-    """
-    file_path = Path(path)
-    if as_mode not in ("auto", "video", "document"):
-        raise ApiError("VALIDATION_ERROR", f"as değeri geçersiz: {as_mode!r}", 422)
-    if thumbnail_mode not in ("auto", "none") and not (
-        isinstance(thumbnail_mode, str) and thumbnail_mode.strip()
-    ):
-        raise ApiError("VALIDATION_ERROR", f"thumbnail değeri geçersiz: {thumbnail_mode!r}", 422)
-
-    explicit_thumb: Path | None = None
-    if thumbnail_mode not in ("auto", "none"):
-        if not allowed_roots:
-            raise ApiError("VALIDATION_ERROR", "thumbnail yolu için izinli kökler tanımlı değil.", 422)
-        explicit_thumb = path_utils.validate_thumbnail_path(thumbnail_mode, allowed_roots)
-
-    meta: dict[str, int] | None = None
-    if as_mode == "document":
-        is_video = False
-    elif as_mode == "video":
-        meta = probe_video(file_path)
-        if meta is None:
-            raise ApiError(
-                "VIDEO_METADATA_FAILED",
-                f"Video meta verisi okunamadı (ffprobe başarısız): {file_path.name}. "
-                "'as=video' için geçerli bir video dosyası gerekli; 'as=auto' veya 'as=document' deneyin.",
-                400,
-                details={"file": file_path.name, "as": "video"},
-            )
-        is_video = True
-    else:
-        is_video = False
-        if file_path.suffix.lower() in VIDEO_EXTENSIONS:
-            meta = probe_video(file_path)
-            is_video = meta is not None
-
-    attributes: list[Any] = []
-    if is_video and meta is not None:
-        attributes = [
-            DocumentAttributeVideo(
-                duration=int(meta["duration"]),
-                w=int(meta["width"]),
-                h=int(meta["height"]),
-                supports_streaming=bool(supports_streaming),
-            )
-        ]
-
-    thumb: Path | None = None
-    generated: Path | None = None
-    if thumbnail_mode == "none":
-        thumb = None
-    elif thumbnail_mode == "auto":
-        if is_video:
-            base = Path(tmp_dir) if tmp_dir is not None else Path("/tmp")
-            generated = generate_thumbnail(file_path, base / f"thumb_{job_id}.jpg")
-            thumb = generated
-        else:
-            thumb = None
-    else:
-        thumb = explicit_thumb
-    return MediaPlan(is_video=is_video, attributes=attributes, thumb=thumb, generated_thumb=generated)
-
-
-# --------------------------------------------------------------------------- gönderim
-async def send_uploaded(
-    client: Any,
-    entity: Any,
-    input_file: Any,
-    *,
-    caption: str = "",
-    parse_mode: str | None = None,
-    topic: int | None = None,
-    reply_to: Any = None,
-    attributes: list[Any] | None = None,
-    thumb: str | Path | None = None,
-    supports_streaming: bool = True,
-    force_document: bool = False,
-    silent: bool = False,
-) -> Any:
-    """Yüklenmiş `InputFile`/`InputFileBig` nesnesini `client.send_file` ile gönderir."""
-    kwargs: dict[str, Any] = {
-        "caption": caption or "",
-        "attributes": list(attributes or []),
-        "supports_streaming": bool(supports_streaming),
-        "force_document": bool(force_document),
-    }
-    if parse_mode:
-        kwargs["parse_mode"] = parse_mode
-    if reply_to is not None:
-        kwargs["reply_to"] = reply_to
-    elif topic is not None:
-        kwargs["reply_to"] = int(topic)
-    if thumb is not None:
-        kwargs["thumb"] = str(thumb)
-    if silent:
-        kwargs["silent"] = True
-    return await client.send_file(entity, input_file, **kwargs)

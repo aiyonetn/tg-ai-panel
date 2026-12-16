@@ -18,7 +18,9 @@ from telethon import errors
 from telethon.tl.functions.upload import SaveBigFilePartRequest, SaveFilePartRequest
 from telethon.tl.types import DocumentAttributeVideo, InputFile, InputFileBig
 
-from tgapi import upload_engine as ue
+from tgapi.uploads import engine as ue
+from tgapi.uploads import media as ue_media
+from tgapi.uploads import sender as ue_sender
 from tgapi.domain.errors import ApiError, FloodWaitExceeded, JobCanceled
 
 pytestmark = [pytest.mark.unit]
@@ -708,7 +710,7 @@ def test_send_uploaded_minimal_kwargs():
     client = FakeSendClient()
     entity = object()
     input_file = InputFile(123, 2, "a.bin", md5_checksum="x")
-    msg = run(ue.send_uploaded(client, entity, input_file))
+    msg = run(ue_sender.send_uploaded(client, entity, input_file))
     assert msg is client.msg
     assert len(client.calls) == 1
     call = client.calls[0]
@@ -729,7 +731,7 @@ def test_send_uploaded_all_options():
     attr = DocumentAttributeVideo(duration=42, w=1920, h=1080, supports_streaming=True)
     thumb = Path("/tmp/kapak.jpg")
     run(
-        ue.send_uploaded(
+        ue_sender.send_uploaded(
             client, entity, input_file,
             caption="başlık Ğüşiöç",
             parse_mode="html",
@@ -754,7 +756,7 @@ def test_send_uploaded_all_options():
 
 def test_send_uploaded_no_topic_no_reply_to():
     client = FakeSendClient()
-    run(ue.send_uploaded(client, "me", InputFile(1, 1, "x.bin", md5_checksum="m"), topic=None))
+    run(ue_sender.send_uploaded(client, "me", InputFile(1, 1, "x.bin", md5_checksum="m"), topic=None))
     assert "reply_to" not in client.calls[0]["kwargs"], "topic yokken reply_to gönderilmemeli"
 
 
@@ -805,15 +807,15 @@ def test_probe_video_valid_and_garbage(tmp_path):
     mp4 = tmp_path / "clip.mp4"
     if not _make_mp4(mp4):
         pytest.skip("ffmpeg yok; video probe testi atlandı")
-    meta = ue.probe_video(mp4)
+    meta = ue_media.probe_video(mp4)
     assert meta is not None, "geçerli mp4 için probe_video None döndü"
     assert meta["width"] == 160 and meta["height"] == 120, f"video boyutu: {meta}"
     assert meta["duration"] >= 1, f"süre: {meta}"
 
     garbage = tmp_path / "bozuk.mp4"
     garbage.write_bytes(b"bu bir video degil\n" * 10)
-    assert ue.probe_video(garbage) is None, "bozuk dosya için probe_video None dönmeli"
-    assert ue.probe_video(tmp_path / "olmayan.mp4") is None
+    assert ue_media.probe_video(garbage) is None, "bozuk dosya için probe_video None dönmeli"
+    assert ue_media.probe_video(tmp_path / "olmayan.mp4") is None
 
 
 def test_prepare_media_auto_valid_mp4_generates_thumb_and_attributes(tmp_path):
@@ -821,7 +823,7 @@ def test_prepare_media_auto_valid_mp4_generates_thumb_and_attributes(tmp_path):
     if not _make_mp4(mp4):
         pytest.skip("ffmpeg yok; video testi atlandı")
     out_dir = tmp_path / "tmpout"
-    plan = ue.prepare_media(mp4, as_mode="auto", thumbnail_mode="auto", tmp_dir=out_dir, job_id="job_test1")
+    plan = ue_media.prepare_media(mp4, as_mode="auto", thumbnail_mode="auto", tmp_dir=out_dir, job_id="job_test1")
     try:
         assert plan.is_video is True, "as=auto + geçerli mp4 -> video"
         assert len(plan.attributes) == 1, f"1 video attribute beklendi: {plan.attributes}"
@@ -842,7 +844,7 @@ def test_prepare_media_auto_valid_mp4_generates_thumb_and_attributes(tmp_path):
 def test_prepare_media_auto_garbage_mp4_is_document(tmp_path):
     garbage = tmp_path / "bozuk.mp4"
     garbage.write_bytes(b"video degil\n" * 10)
-    plan = ue.prepare_media(garbage, as_mode="auto", thumbnail_mode="auto", tmp_dir=tmp_path / "out", job_id="job_g")
+    plan = ue_media.prepare_media(garbage, as_mode="auto", thumbnail_mode="auto", tmp_dir=tmp_path / "out", job_id="job_g")
     assert plan.is_video is False, "as=auto + ffprobe başarısız -> doküman"
     assert plan.attributes == []
     assert plan.thumb is None
@@ -853,7 +855,7 @@ def test_prepare_media_as_video_requires_probe(tmp_path):
     garbage = tmp_path / "bozuk.mp4"
     garbage.write_bytes(b"video degil\n" * 10)
     with pytest.raises(ApiError) as excinfo:
-        ue.prepare_media(garbage, as_mode="video")
+        ue_media.prepare_media(garbage, as_mode="video")
     err = excinfo.value
     assert err.code == "VIDEO_METADATA_FAILED"
     assert err.status_code == 400
@@ -865,7 +867,7 @@ def test_prepare_media_as_document_ignores_video(tmp_path):
     mp4 = tmp_path / "clip.mp4"
     if not _make_mp4(mp4):
         pytest.skip("ffmpeg yok; video testi atlandı")
-    plan = ue.prepare_media(mp4, as_mode="document", thumbnail_mode="auto", tmp_dir=tmp_path / "out", job_id="job_d")
+    plan = ue_media.prepare_media(mp4, as_mode="document", thumbnail_mode="auto", tmp_dir=tmp_path / "out", job_id="job_d")
     assert plan.is_video is False, "as=document -> video attribute yok"
     assert plan.attributes == []
     assert plan.thumb is None and plan.generated_thumb is None
@@ -875,7 +877,7 @@ def test_prepare_media_as_video_with_thumbnail_none(tmp_path):
     mp4 = tmp_path / "clip.mp4"
     if not _make_mp4(mp4):
         pytest.skip("ffmpeg yok; video testi atlandı")
-    plan = ue.prepare_media(mp4, as_mode="video", thumbnail_mode="none", tmp_dir=tmp_path / "out", job_id="job_n")
+    plan = ue_media.prepare_media(mp4, as_mode="video", thumbnail_mode="none", tmp_dir=tmp_path / "out", job_id="job_n")
     assert plan.is_video is True
     assert len(plan.attributes) == 1
     assert plan.thumb is None, "thumbnail=none -> kapak yok"
@@ -889,7 +891,7 @@ def test_prepare_media_explicit_thumbnail_path(tmp_path):
         pytest.skip("ffmpeg yok; video testi atlandı")
     cover = tmp_path / "kapak.jpg"
     cover.write_bytes(b"\xff\xd8\xff\xe0fakejpeg")
-    plan = ue.prepare_media(
+    plan = ue_media.prepare_media(
         mp4, as_mode="video", thumbnail_mode=str(cover), allowed_roots=[tmp_path], tmp_dir=tmp_path / "out", job_id="job_c"
     )
     assert plan.is_video is True
@@ -904,7 +906,7 @@ def test_prepare_media_explicit_thumbnail_outside_roots_rejected(tmp_path):
     if not _make_mp4(mp4):
         pytest.skip("ffmpeg yok; video testi atlandı")
     with pytest.raises(ApiError) as excinfo:
-        ue.prepare_media(
+        ue_media.prepare_media(
             mp4, as_mode="video", thumbnail_mode="/etc/hostname", allowed_roots=[tmp_path], tmp_dir=tmp_path / "out"
         )
     assert excinfo.value.code == "PATH_NOT_ALLOWED"
@@ -915,9 +917,9 @@ def test_prepare_media_invalid_modes(tmp_path):
     path = tmp_path / "x.bin"
     path.write_bytes(b"x")
     with pytest.raises(ApiError) as excinfo:
-        ue.prepare_media(path, as_mode="audio")
+        ue_media.prepare_media(path, as_mode="audio")
     assert excinfo.value.code == "VALIDATION_ERROR"
     assert excinfo.value.status_code == 422
     with pytest.raises(ApiError) as excinfo:
-        ue.prepare_media(path, as_mode="auto", thumbnail_mode="")
+        ue_media.prepare_media(path, as_mode="auto", thumbnail_mode="")
     assert excinfo.value.code == "VALIDATION_ERROR"
