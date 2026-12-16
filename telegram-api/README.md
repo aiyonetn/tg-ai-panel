@@ -444,9 +444,23 @@ curl -s http://127.0.0.1:8099/v1/health | jq '{status: .data.status, aes: .data.
 Yerel kurulum (`install.sh` + `run.sh`) aynen geçerlidir. Docker, aynı
 uygulamayı `ffmpeg`/`ffprobe` dahil ayrı bir image içinde, host'ta Python/venv
 gerekmeden çalıştırır. Dosyalar repo kökündedir: `Dockerfile`, `compose.yaml`,
-`.dockerignore`.
+`.dockerignore`, `docker.sh` (Compose sarmalayıcısı).
 
 **Ön koşullar:** Docker Engine + Compose v2 (`docker compose version`).
+
+`bash docker.sh <compose args...>` repo kökünden çalışır, volume dizinlerini
+oluşturur, Docker'ın rootless olup olmadığını algılar (`docker info --format
+'{{json .SecurityOptions}}'` içinde `rootless`) ve container kullanıcısını
+ayarlar:
+
+- **Rootless Docker:** `TGAPI_UID=0 TGAPI_GID=0` (container root host
+  kullanıcısına map olur; host bind-mount dizinlerine yazabilir).
+- **Rootful Docker:** `TGAPI_UID=$(id -u) TGAPI_GID=$(id -g)`.
+- Önceden set edilmiş `TGAPI_UID` / `TGAPI_GID` değerleri korunur.
+- Doğrudan `docker compose` kullanacaksanız bu değişkenleri kendiniz export
+  edin (rootless: `TGAPI_UID=0 TGAPI_GID=0`; rootful:
+  `TGAPI_UID=$(id -u) TGAPI_GID=$(id -g)`); compose varsayılanı non-root
+  `1000:1000`'dir (image `USER`'ı ile aynı).
 
 ### 1) Hazırlık (repo kökünden)
 
@@ -454,11 +468,10 @@ gerekmeden çalıştırır. Dosyalar repo kökündedir: `Dockerfile`, `compose.y
 # .env yoksa: install.sh oluşturur ya da elle kopyalayın; TGAPI_API_KEY'i düzenleyin
 cp -n telegram-api/.env.example telegram-api/.env
 
-# Volume dizinleri (container non-root uid/gid 1000 ile çalışır)
-mkdir -p telegram-api/data/sessions telegram-api/config telegram-api/files telegram-api/downloads
-# Host kullanıcınız 1000 değilse ya dizinleri 1000:1000 yapın ya da compose'u
-# UID=$(id -u) GID=$(id -g) docker compose ... ile başlatın (compose user: ${UID:-1000}:${GID:-1000}).
-# sudo chown -R 1000:1000 telegram-api/data telegram-api/config telegram-api/files telegram-api/downloads
+# Volume dizinleri: docker.sh otomatik mkdir -p yapar (data/sessions, config, files, downloads);
+# elle de oluşturabilirsiniz. Host'ta rootful Docker + uid 1000 dışı kullanıcı varsa
+# dizinlerin container kullanıcısına yazılabilir olması gerekir (docker.sh rootful'da
+# sizin uid/gid'inizi kullanır).
 ```
 
 - **Telegram API bilgileri:** `telegram-api/config/telegram.env` (container'da
@@ -478,13 +491,21 @@ mkdir -p telegram-api/data/sessions telegram-api/config telegram-api/files teleg
 ### 2) Başlatma, izleme, durdurma
 
 ```bash
-docker compose up -d --build
-docker compose logs -f api
-docker compose ps                      # healthcheck: healthy
+bash docker.sh up -d --build
+bash docker.sh logs -f api
+bash docker.sh ps                      # healthcheck: healthy
 curl -s http://127.0.0.1:8099/v1/health | python3 -m json.tool
 # Doküman: http://127.0.0.1:8099/docs  (/openapi.json)
-docker compose down                    # SIGTERM ile temiz kapanış (stop_grace_period: 30s)
+bash docker.sh down                    # SIGTERM ile temiz kapanış (stop_grace_period: 30s)
 ```
+
+`bash docker.sh --help` kısa kullanımı yazar. Doğrudan `docker compose`
+kullanıyorsanız rootless'ta `TGAPI_UID=0 TGAPI_GID=0 docker compose up -d
+--build`, rootful'da `TGAPI_UID=$(id -u) TGAPI_GID=$(id -g) docker compose
+up -d --build` (rootless olmayan, uid 1000 kullanıcıda varsayılan yeterlidir).
+Image `USER`'ı her durumda non-root uid/gid 1000'dir; rootless Docker'da
+container uid 0 host kullanıcısına map olduğundan bu hosttaki bind-mount
+yazma izniyle uyumludur.
 
 Image: `python:3.10-slim` + `ffmpeg`, non-root uid/gid 1000 (`tgapi`),
 `uvicorn tgapi.main:app --host 0.0.0.0 --port 8099 --workers 1` (tek worker
@@ -521,9 +542,9 @@ zorunlu). Compose ayarları: host portu yalnız `127.0.0.1:8099`, container içi
   `http://127.0.0.1:8099`):
 
 ```bash
-docker compose exec -T api python -m clients.tgapi_client health
-docker compose exec -T api python -m clients.tgapi_client upload --path /files/bolum.mp4 --target me
-docker compose exec -T api python -m clients.tgapi_mcp --help
+bash docker.sh exec -T api python -m clients.tgapi_client health
+bash docker.sh exec -T api python -m clients.tgapi_client upload --path /files/bolum.mp4 --target me
+bash docker.sh exec -T api python -m clients.tgapi_mcp --help
 ```
 
 ---

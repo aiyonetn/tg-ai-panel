@@ -25,7 +25,9 @@ services:
       - ./telegram-api/config:/config
       - ./telegram-api/files:/files
       - ./telegram-api/downloads:/downloads
-    user: "${UID:-1000}:${GID:-1000}"
+    # Varsayılan non-root 1000:1000 (image USER'ı ile aynı). Rootless Docker'da
+    # docker.sh TGAPI_UID=0/TGAPI_GID=0 verir (container root host kullanıcısına map olur).
+    user: "${TGAPI_UID:-1000}:${TGAPI_GID:-1000}"
     security_opt:
       - no-new-privileges:true
     cap_drop:
