@@ -777,9 +777,20 @@ def test_single_forward_unchanged_create_resolve_replay_and_validation():
 # ---------------------------------------------------------------------------
 # Route: kayıt ve 202/200 + header sözleşmesi
 # ---------------------------------------------------------------------------
+def _registered_routes(router):
+    routes = []
+    for route in router.routes:
+        candidates = route.effective_candidates() if hasattr(route, "effective_candidates") else [route]
+        for candidate in candidates:
+            path = getattr(candidate, "path", None)
+            if path:
+                routes.append((path, tuple(sorted(getattr(candidate, "methods", set()) or set()))))
+    return routes
+
+
 def test_bulk_route_registered_alongside_single_forward():
     router = build_router()
-    paths = {(route.path, tuple(sorted(route.methods))) for route in router.routes}
+    paths = set(_registered_routes(router))
     assert ("/v1/forward/bulk", ("POST",)) in paths
     assert ("/v1/forward", ("POST",)) in paths
 

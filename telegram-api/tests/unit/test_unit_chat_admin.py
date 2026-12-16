@@ -209,7 +209,7 @@ def test_join_chat_already_participant_is_idempotent(monkeypatch):
 
     def handler(request):
         assert isinstance(request, functions.channels.JoinChannelRequest)
-        raise errors.UserAlreadyParticipantError(None, "USER_ALREADY_PARTICIPANT")
+        raise errors.UserAlreadyParticipantError(request=None)
 
     client = FakeClient(entity, handler=handler)
     manager, _calls = _manager(monkeypatch, client)
@@ -222,7 +222,7 @@ def test_join_chat_already_participant_is_idempotent(monkeypatch):
 def test_join_invite_already_participant_returns_joined_without_chat(monkeypatch):
     def handler(request):
         assert isinstance(request, functions.messages.ImportChatInviteRequest)
-        raise errors.UserAlreadyParticipantError(None, "USER_ALREADY_PARTICIPANT")
+        raise errors.UserAlreadyParticipantError(request=None)
 
     client = FakeClient(handler=handler)
     manager, _calls = _manager(monkeypatch, client)
@@ -810,7 +810,7 @@ def test_pin_message_accepts_32bit_max_boundary(monkeypatch):
 def test_chat_write_forbidden_maps_to_403(monkeypatch):
     def handler(request):
         assert isinstance(request, functions.channels.LeaveChannelRequest)
-        raise errors.ChatWriteForbiddenError(None, "CHAT_WRITE_FORBIDDEN")
+        raise errors.ChatWriteForbiddenError(request=None)
 
     client = FakeClient(_channel(), handler=handler)
     manager, _calls = _manager(monkeypatch, client)
@@ -819,7 +819,7 @@ def test_chat_write_forbidden_maps_to_403(monkeypatch):
 
 
 def test_peer_id_invalid_maps_to_chat_not_found(monkeypatch):
-    client = FakeClient(get_entity_error=errors.PeerIdInvalidError(None, "PEER_ID_INVALID"))
+    client = FakeClient(get_entity_error=errors.PeerIdInvalidError(request=None))
     manager, _calls = _manager(monkeypatch, client)
 
     _assert_api_error(manager.leave_chat("test", "-1009999999999"), "CHAT_NOT_FOUND", 404)
@@ -828,7 +828,7 @@ def test_peer_id_invalid_maps_to_chat_not_found(monkeypatch):
 
 
 def test_username_not_occupied_maps_to_chat_not_found(monkeypatch):
-    client = FakeClient(get_entity_error=errors.UsernameNotOccupiedError(None, "USERNAME_NOT_OCCUPIED"))
+    client = FakeClient(get_entity_error=errors.UsernameNotOccupiedError(request=None))
     manager, _calls = _manager(monkeypatch, client)
 
     _assert_api_error(manager.join_chat("test", "@yokboyle"), "CHAT_NOT_FOUND", 404)
@@ -837,7 +837,7 @@ def test_username_not_occupied_maps_to_chat_not_found(monkeypatch):
 def test_message_id_invalid_maps_to_message_not_found(monkeypatch):
     def handler(request):
         assert isinstance(request, functions.messages.UpdatePinnedMessageRequest)
-        raise errors.MessageIdInvalidError(None, "MESSAGE_ID_INVALID")
+        raise errors.MessageIdInvalidError(request=None)
 
     client = FakeClient(_channel(), handler=handler)
     manager, _calls = _manager(monkeypatch, client)
@@ -848,7 +848,7 @@ def test_message_id_invalid_maps_to_message_not_found(monkeypatch):
 def test_admin_required_maps_to_forbidden(monkeypatch):
     def handler(request):
         assert isinstance(request, functions.channels.GetParticipantsRequest)
-        raise errors.ChatAdminRequiredError(None, "CHAT_ADMIN_REQUIRED")
+        raise errors.ChatAdminRequiredError(request=None)
 
     client = FakeClient(_channel(), handler=handler)
     manager, _calls = _manager(monkeypatch, client)
@@ -863,7 +863,7 @@ def test_admin_required_maps_to_forbidden(monkeypatch):
 def test_invite_hash_expired_maps_to_target_invalid(monkeypatch):
     def handler(request):
         assert isinstance(request, functions.messages.ImportChatInviteRequest)
-        raise errors.InviteHashExpiredError(None, "INVITE_HASH_EXPIRED")
+        raise errors.InviteHashExpiredError(request=None)
 
     client = FakeClient(handler=handler)
     manager, _calls = _manager(monkeypatch, client)

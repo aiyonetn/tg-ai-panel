@@ -534,9 +534,11 @@ def test_message_action_routes_registered_post_only():
     router = build_router()
     by_path = {}
     for route in router.routes:
-        path = getattr(route, "path", None)
-        if path:
-            by_path.setdefault(path, set()).update(getattr(route, "methods", set()) or set())
+        candidates = route.effective_candidates() if hasattr(route, "effective_candidates") else [route]
+        for candidate in candidates:
+            path = getattr(candidate, "path", None)
+            if path:
+                by_path.setdefault(path, set()).update(getattr(candidate, "methods", set()) or set())
     for path in ("/v1/messages/edit", "/v1/messages/delete", "/v1/messages/react"):
         assert path in by_path
         assert "POST" in by_path[path]
