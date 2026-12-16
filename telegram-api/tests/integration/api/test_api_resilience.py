@@ -20,7 +20,7 @@ from qa_helpers import assert_ok, unique_id, wait_idle, wait_job
 
 pytestmark = [pytest.mark.integration]
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 MIB = 1024 * 1024
 
 

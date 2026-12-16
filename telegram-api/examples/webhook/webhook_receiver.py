@@ -21,7 +21,7 @@ bırakır — silme ucu yoktur, kayıt listede devre dışı kalır.
 
 Kullanım:
     # 1) Alıcıyı başlat (kendi webhook'unuzun sırrıyla):
-    python3 examples/webhook_receiver.py --port 8765 --secret 'en-az-8-karakter'
+    python3 examples/webhook/webhook_receiver.py --port 8765 --secret 'en-az-8-karakter'
 
     # 2) Ayrı terminalde webhook'u kaydet (secret'ı create yanıtından alın):
     .venv/bin/python -m clients.tgapi_client webhook create \\
@@ -30,10 +30,10 @@ Kullanım:
     # 3) Bir job tetikleyin (örn. dry-run upload) → alıcıya teslimat gelir.
 
     # Tek komutta: alıcıyı başlat + webhook'u kaydet + çıkışta devre dışı bırak:
-    .venv/bin/python examples/webhook_receiver.py --register --events job.done --timeout 60
+    .venv/bin/python examples/webhook/webhook_receiver.py --register --events job.done --timeout 60
 
     # Sunucusuz kendini test et (imza doğrulama + yanıt kodu):
-    .venv/bin/python examples/webhook_receiver.py --self-test
+    .venv/bin/python examples/webhook/webhook_receiver.py --self-test
 
 Seçenekler:
     --port N          Dinlenecek port (vars. 8765; 0 = boş port seç)
@@ -67,7 +67,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-PROJECT_DIR = Path(__file__).resolve().parent.parent
+PROJECT_DIR = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
@@ -451,9 +451,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
-            "Örnek: python3 examples/webhook_receiver.py --register --events job.done --timeout 60\n"
-            "       python3 examples/webhook_receiver.py --self-test\n"
-            "       python3 examples/webhook_receiver.py --port 8765 --secret 'en-az-8-karakter'"
+            "Örnek: python3 examples/webhook/webhook_receiver.py --register --events job.done --timeout 60\n"
+            "       python3 examples/webhook/webhook_receiver.py --self-test\n"
+            "       python3 examples/webhook/webhook_receiver.py --port 8765 --secret 'en-az-8-karakter'"
         ),
     )
     parser.add_argument("--port", type=int, default=8765, metavar="N", help="Dinlenecek port (vars. 8765; 0 = boş port)")

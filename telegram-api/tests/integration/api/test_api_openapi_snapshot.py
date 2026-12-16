@@ -20,7 +20,7 @@ from typing import Any
 import httpx
 import pytest
 
-API_ROOT = Path(__file__).resolve().parent.parent
+API_ROOT = Path(__file__).resolve().parents[3]
 DOCS_OPENAPI = API_ROOT / "docs" / "openapi.json"
 ACCOUNTS = "snapshot"
 

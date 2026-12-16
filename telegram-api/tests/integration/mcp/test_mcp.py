@@ -40,9 +40,9 @@ from qa_helpers import REQUEST_ID_RE
 
 pytestmark = [pytest.mark.integration]
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 MCP_SERVER = REPO_ROOT / "clients" / "tgapi_mcp" / "__main__.py"
-EXAMPLES_MCP_TEST = REPO_ROOT / "examples" / "mcp_test.py"
+EXAMPLES_MCP_TEST = REPO_ROOT / "examples" / "mcp" / "mcp_test.py"
 
 EXPECTED_TOOLS = [
     "tg_health",
@@ -959,11 +959,11 @@ def test_mcp_tg_send_album_validation_errors_is_error(mcp, arguments, note):
 
 
 # ---------------------------------------------------------------------------
-# examples/mcp_test.py (api-docs'un bağımsız duman testi) — salt okunur çağrılar
+# examples/mcp/mcp_test.py (api-docs'un bağımsız duman testi) — salt okunur çağrılar
 # ---------------------------------------------------------------------------
 def test_examples_mcp_test_script(base_url, server_ready, api_key):
     if not EXAMPLES_MCP_TEST.is_file():
-        pytest.skip("examples/mcp_test.py yok; atlandı")
+        pytest.skip("examples/mcp/mcp_test.py yok; atlandı")
     env = os.environ.copy()
     env["TGAPI_URL"] = base_url
     env["TGAPI_API_KEY"] = api_key
@@ -980,5 +980,5 @@ def test_examples_mcp_test_script(base_url, server_ready, api_key):
         timeout=90,
     )
     assert proc.returncode == 0, (
-        f"examples/mcp_test.py başarısız (exit {proc.returncode}):\nstdout:\n{proc.stdout[-1500:]}\nstderr:\n{proc.stderr[-1500:]}"
+        f"examples/mcp/mcp_test.py başarısız (exit {proc.returncode}):\nstdout:\n{proc.stdout[-1500:]}\nstderr:\n{proc.stderr[-1500:]}"
     )

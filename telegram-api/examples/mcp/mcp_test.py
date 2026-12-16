@@ -33,8 +33,8 @@ gerçek mesaj göndermez, indirme/upload/send çağrısı yapmaz, silmez; testle
 yalnızca `test` hesabı kullanılır ve gruplara mesaj gönderilmez.
 
 Çalıştırma:
-    .venv/bin/python examples/mcp_test.py
-    TGAPI_URL=http://127.0.0.1:8099 .venv/bin/python examples/mcp_test.py
+    .venv/bin/python examples/mcp/mcp_test.py
+    TGAPI_URL=http://127.0.0.1:8099 .venv/bin/python examples/mcp/mcp_test.py
 
 Çıkış kodu: 0 tüm kontroller geçti, 1 başarısız kontrol / bağlantı sorunu.
 """
@@ -51,7 +51,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-PROJECT_DIR = Path(__file__).resolve().parent.parent
+PROJECT_DIR = Path(__file__).resolve().parent.parent.parent
 MCP_SERVER = PROJECT_DIR / "clients" / "tgapi_mcp" / "__main__.py"
 
 EXPECTED_TOOLS = [

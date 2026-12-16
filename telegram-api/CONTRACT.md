@@ -21,12 +21,12 @@ async job modeli, idempotency, adil hata zarfı, dry-run ve doğrulama.
 |---|---|---|
 | `CONTRACT.md`, `.env`, `config/accounts.json` | root | ajanlar düzenlemez |
 | `tgapi/**`, `requirements.txt`, `run.sh`, `scripts/smoke_test.py` | **api-backend** | çekirdek uygulama |
-| `README.md`, `docs/**`, `examples/**`, `llms.txt`, `mcp_server.py`, `tgapi_client.py`, `.env.example`, `config/accounts.example.json` | **api-docs** | doküman + AI istemcisi + MCP |
-| `tests/**` | **api-qa** | testler + `tests/QA-RAPORU.md` |
+| `README.md`, `docs/**`, `examples/**`, `llms.txt`, `clients/tgapi_mcp/`, `clients/tgapi_client/`, `.env.example`, `config/accounts.example.json` | **api-docs** | doküman + AI istemcisi + MCP |
+| `tests/**` | **api-qa** | testler + `tests/reports/QA-RAPORU.md` |
 | `rapor/**` | **rapor-html** | HTML rapor (API'den bağımsız) |
 | `data/**` | runtime | API çalışırken DB/log/PID; kalıcı sayılmaz |
 
-Çakışma olursa root müdahale eder. Başka ajanın dosyasını düzenleme; hata bulursan `tests/QA-RAPORU.md`
+Çakışma olursa root müdahale eder. Başka ajanın dosyasını düzenleme; hata bulursan `tests/reports/QA-RAPORU.md`
 veya root'a mesajla bildir.
 
 ## 3. Yapılandırma (env / `.env`, sırayla: gerçek env > `.env`)
@@ -186,7 +186,7 @@ Hata: uygun 4xx/5xx, gövde:
 - Parça okuma: `os.pread` + executor; ilerleme: bytes_done, speed (son 2 sn penceresi veya ortalama), parts_done, in_flight, elapsed, flood_waits, retries.
 - Hatalar: `FloodWaitError`/`FloodPremiumWaitError` → `seconds <= TGAPI_MAX_FLOOD_WAIT_S` ise bekle+retry (deneme sayısı 6; aynı parça); daha uzunsa `FLOOD_WAIT` (retryable=true) ile işi bitir. `FLOOD_PREMIUM_WAIT` ayrıca `flood_waits` sayacına yazılır. Bağlantı hataları: 2,4,8... sn backoff, 6 deneme. `saveFilePart` False → tekrar.
 - Tamamlanınca: `InputFileBig(file_id, part_count, name)` / `InputFile(...)`; `await client.send_file(entity, input_file, caption=..., reply_to=topic?, attributes=..., thumb=..., supports_streaming=..., force_document=..., parse_mode=...)`; dönüş `msg`; doğrulama: `msg.document.size == local_size`; topic alanları; `result` yukarıdaki gibi.
-- Motor FastAPI'den bağımsız (`upload_engine.py`): `parallel_upload(client, path, *, concurrency, part_size_kb, dry_run, cancel_event, progress_cb, ...)` + `send_uploaded(client, entity, input_file, ...)`; fake client ile test edilebilir.
+- Motor FastAPI'den bağımsız (`tgapi/uploads/engine.py` + `tgapi/uploads/sender.py`): `parallel_upload(client, path, *, concurrency, part_size_kb, dry_run, cancel_event, progress_cb, ...)` + `send_uploaded(client, entity, input_file, ...)`; fake client ile test edilebilir.
 - Mesaj gönderme: `send_message` job'ı → `client.send_message(entity, text, reply_to=topic?, parse_mode=..., silent=...)`; sonuç: message_id, chat_id, date, topic, reply_to.
 - Sohbet/mesaj okuma: `get_dialogs`, `get_entity`, `get_messages`; güvenli alan dönüşümü; hata durumunda `TARGET_INVALID`/`NOT_FOUND`.
 - **Silme yok:** v0.1'de hiçbir silme ucu/metodu yok; `delete_messages` çağrısı yapılmaz. Testlerde de silme yasak.
@@ -196,9 +196,9 @@ Hata: uygun 4xx/5xx, gövde:
 - `README.md`: ürün tanıtımı, kurulum/çalıştırma, hızlı başlangıç, mimari, güvenlik, API özeti, örnekler, yol haritası, sınırlar (silme yok, yerel dosya yolu, tek süreç), sık sorunlar.
 - `docs/openapi.json`: sunucudan `GET /openapi.json` ile alınmış güncel şema (sunucu ayaktayken).
 - `docs/AI_KULLANIM.md` + `llms.txt`: AI ajanları için kısa, net kullanım rehberi: auth, iş akışı (POST /v1/uploads → job → wait → sonuç), idempotency, hata kodları, örnek curl/Python, "asla silme yok", "büyük dosyada dry_run ile hız ölç", "aynı hesapta tek iş".
-- `tgapi_client.py`: stdlib `urllib` (veya httpx) tabanlı, bağımlılıksız/az bağımlımlı Python istemcisi + CLI: `health`, `accounts`, `upload --path ... --target ... --topic ... --wait`, `send --target ... --text ...`, `job`, `wait`, `chats`, `messages`, `--json`.
+- `clients/tgapi_client/`: stdlib `urllib` (veya httpx) tabanlı, bağımlılıksız/az bağımlımlı Python istemcisi + CLI: `health`, `accounts`, `upload --path ... --target ... --topic ... --wait`, `send --target ... --text ...`, `job`, `wait`, `chats`, `messages`, `--json`.
 - `examples/`: curl ve Python örnekleri (dry-run, gerçek gönderim, job bekleme, mesaj listeleme, idempotency).
-- `mcp_server.py`: stdlib ile MCP stdio sunucusu (JSON-RPC 2.0): `initialize`, `notifications/initialized`, `tools/list`, `tools/call`, `ping`; araçlar: `tg_health`, `tg_list_accounts`, `tg_upload_file`, `tg_send_message`, `tg_get_job`, `tg_wait_job`, `tg_list_chats`, `tg_get_messages`; `TGAPI_URL`/`TGAPI_API_KEY` env; yanıtlar MCP `content:[{type:"text",text:...}]`; hatalar `isError:true`. Basit bir stdio istemci testi `examples/mcp_test.py` veya docs'ta komut.
+- `clients/tgapi_mcp/`: stdlib ile MCP stdio sunucusu (JSON-RPC 2.0): `initialize`, `notifications/initialized`, `tools/list`, `tools/call`, `ping`; araçlar: `tg_health`, `tg_list_accounts`, `tg_upload_file`, `tg_send_message`, `tg_get_job`, `tg_wait_job`, `tg_list_chats`, `tg_get_messages`; `TGAPI_URL`/`TGAPI_API_KEY` env; yanıtlar MCP `content:[{type:"text",text:...}]`; hatalar `isError:true`. Basit bir stdio istemci testi `examples/mcp/mcp_test.py` veya docs'ta komut.
 - `.env.example`, `config/accounts.example.json` (gerçek `.env`/`accounts.json`'a dokunma).
 
 ## 7. Test kuralları (api-qa + tüm ajanlar)
@@ -210,7 +210,7 @@ Hata: uygun 4xx/5xx, gövde:
 - Aynı anda tek API süreci `test` session'ını kullanır; QA yeni sunucu başlatmaz; backend'in bıraktığı `http://127.0.0.1:8099` sunucusunu kullanır. Sunucu ayakta değilse `/v1/health`'i bekler; olmuyorsa yalnızca unit testleri çalıştırıp raporlar.
 - API anahtarı `telegram-api/.env` içindeki `TGAPI_API_KEY`; testler `TGAPI_TEST_URL` (vars. `http://127.0.0.1:8099`) ve `TGAPI_API_KEY` env'lerini kullanır (`.env`'i okuyabilir).
 - Testler: (a) health/auth (401), (b) accounts, (c) `POST /v1/uploads` dry_run (64–128 MiB, c=8; sonuç hız > 5 MB/s beklenir), (d) gerçek küçük dosya (`me`, ~1 KB, caption `TGAPI smoke test <token>`), (e) video attr + kapak (küçük mp4), (f) `send_message` (`me`, `TGAPI smoke test <token>`), (g) job wait/status/list, (h) idempotency (aynı anahtar → aynı job; farklı gövde → 409), (i) path traversal / izin dışı dosya / olmayan dosya / hesap yok / yetkisiz, (j) cancel (kuyrukta/çalışırken), (k) retry, (l) mesaj/chat listeleme, (m) MCP tools/list + tools/call smoke.
-- QA `tests/QA-RAPORU.md`: geçen/kalan, bulgular (önem derecesi + yeniden üretim), öneriler; root'a mesaj.
+- QA `tests/reports/QA-RAPORU.md`: geçen/kalan, bulgular (önem derecesi + yeniden üretim), öneriler; root'a mesaj.
 
 ## 8. Kabul kriterleri (v0.1)
 
@@ -260,7 +260,7 @@ Forum gruplarında **konu listeleme**, **tek konu** ve **konuya göre mesaj okum
 
 ### 10.5 MCP / istemci
 - MCP yeni araç: **`tg_list_topics`** (`chat` zorunlu; `account?`, `limit?`, `q?`) → `GET /v1/chats/{chat}/topics`; `tg_get_messages` aracına `topic?` parametresi eklenir. Toplam **9 araç**.
-- `tgapi_client.py`: `topics --chat CHAT [--account] [--limit N] [--q METIN] [--topic-id ID] [--json]` (topic-id verilirse detay ucu); `messages --chat ... [--topic ID]`.
+- `clients/tgapi_client/`: `topics --chat CHAT [--account] [--limit N] [--q METIN] [--topic-id ID] [--json]` (topic-id verilirse detay ucu); `messages --chat ... [--topic ID]`.
 
 ### 10.6 Test kuralları (bu ek için)
 - Topic testleri **salt okunur**: test hesabındaki forum grupları `-1003930719892` (Regular Show) ve `-1004499591562` (Adventure Time) kullanılır; **gruplara mesaj GÖNDERİLMEZ**; gönderim gerekmez. Silme yok. `a` hesabı kullanılmaz.
@@ -396,11 +396,11 @@ Gövde:
 
 - **Sürüm 0.1.0 kalır.** Mevcut uçlar/veri şekilleri korunur; yalnız ekleme (yeni alanlar geriye dönük uyumlu).
 - **Faz 1:** §11 medya alanları, §12 `reply_to_message_id`, §13 `/v1/search`, §14 precheck (uç + `precheck:true`) → backend restart + `docs/openapi.json` + `topics-ai`/`topics-qa`/root'a mesaj. **Faz 2:** §15 `/v1/downloads`, §16 webhook + SSE → restart + OpenAPI + mesaj.
-- **Dosya sahipliği:** backend `tgapi/**`, `docs/openapi.json`, `data/FEATURES_NOTES.md`; AI `tgapi_client.py`, `mcp_server.py`, `README.md`, `docs/AI_KULLANIM.md`, `llms.txt`, `examples/**`; QA `tests/**`. Çapraz dosya düzenlenmez.
+- **Dosya sahipliği:** backend `tgapi/**`, `docs/openapi.json`, `docs/notes/`; AI `clients/tgapi_client/`, `clients/tgapi_mcp/`, `README.md`, `docs/AI_KULLANIM.md`, `llms.txt`, `examples/**`; QA `tests/**`. Çapraz dosya düzenlenmez.
 - **MCP (bu batch sonunda — tarihsel — toplam 12 araç; güncel toplam 14 araç için §19):** mevcut 9 + `tg_search` (`q`, `chat?`, `topic?`, `limit?`, `account?`), `tg_precheck_upload` (`file_path` zorunlu, `target` zorunlu, `topic?`, `caption?`, `hash?`, `scan_limit?`, `account?`), `tg_download` (`message_link?` / `chat`+`message_id`, `dest_dir` zorunlu, `filename?`, `account?`, `wait_seconds?` → `/wait`). `tg_send_message` + `reply_to_message_id?`; `tg_upload_file` + `reply_to_message_id?`, `precheck?`. Webhook'lar REST uçlarıyla (MCP aracı yok).
 - **İstemci:** `search`, `precheck`, `download` komutları; `send`/`upload` `--reply-to`; `upload` `--precheck`; mevcut komutlar korunur.
 - **Test kuralları:** Gruplara **mesaj gönderme** (topic/arama/precheck okumaları salt okunur; indirme yalnız okuma); `me`'ye toplam en fazla ~4 küçük mesaj (reply testi 1, medya/precheck upload 1–2, gerekirse duplicate kontrolü); `a` hesabı yok; **silme yok** (Telegram'da hiçbir mesaj silinmez; `/tmp` test dosyaları temizlenir). Webhook alıcısı `127.0.0.1`'de yerel; webhook testleri dry-run job ile yapılabilir. SSE dry-run job ile test edilir. Download testi `me`'deki mevcut küçük dosya mesajıyla `/tmp`'ye yapılır. Test mesajları (yeni `me` mesajları) kalır; QA raporunda ID'leri listelenir.
-- Tarihsel batch tabanı: mevcut testler (241 + topics 260) yeşil kalmalı (güncel doğrulanmış sayılar için `tests/QA-ALBUM-RAPORU.md`); QA gönderim yapan eski testleri bu batch'te koşmak zorunda değil (non-send regresyon + yeni testler; gerekirse `me`'ye sınırlı).
+- Tarihsel batch tabanı: mevcut testler (241 + topics 260) yeşil kalmalı (güncel doğrulanmış sayılar için `tests/reports/QA-ALBUM-RAPORU.md`); QA gönderim yapan eski testleri bu batch'te koşmak zorunda değil (non-send regresyon + yeni testler; gerekirse `me`'ye sınırlı).
 
 ## 18. İletme / forward (`POST /v1/forward`) — ek (16.12.2026)
 
@@ -446,11 +446,11 @@ Hedef: bir Telegram mesajını (metin/medya) kaynak sohbetten başka bir sohbete
   - `forwarded_from`: sonuç mesajının `fwd_from` başlığından güvenli özet; başlık yoksa `null`. Alanlar: `from_id`, `from_name`, `date`, `channel_post`, `post_author` (yoksa null).
   - `verification.author_hidden`: `hide_author=true` ise sonuç mesajında orijinal gönderenin görünmemesi (fwd_from yoksa veya `from_id`/`from_name`/`channel_post`/`post_author` yoksa `true`; aksi halde `false`); `hide_author=false` ise `null`.
   - `verification.caption_dropped`: `drop_media_captions=true` ise sonuç mesajının caption/metninin boş olması (`true`/`false`); aksi halde `null`.
-  - Backend canlı davranışı `data/FORWARD_NOTES.md`'ye yazar; şema bu alanlarla sabittir (gerekirse yalnız ek alan).
+  - Backend canlı davranışı `docs/notes/FORWARD_NOTES.md`'ye yazar; şema bu alanlarla sabittir (gerekirse yalnız ek alan).
 - OpenAPI: `/v1/forward` eklenir → o batch sonunda **23 path / 26 işlem** (tarihsel; güncel **24 path / 27 işlem** — bkz §19); `docs/openapi.json` canlıdan yenilenir. `/v1/jobs?kind=` ve CLI `--kind` geçerli değerlerine `forward` eklenir.
 - MCP: o batch sonunda **13 araç** (tarihsel; güncel **14 araç** — bkz §19) (`tg_forward`: `message_link?` / `chat`+`message_id`, `target` zorunlu, `topic?`, `hide_author?`, `drop_media_captions?`, `account?`, `idempotency_key?`, `wait_seconds?` → `/v1/forward` + gerekirse `/wait`; `wait_seconds>0` ise `{job, timed_out}`). CLI: `forward` komutu (`--message-link` / `--chat`+`--message-id`, `--target`, `--topic`, `--hide-author`, `--drop-media-captions`, `--account`, `--idempotency-key`, `--wait`, `--wait-timeout`, `--json`); `jobs --kind` `forward` kabul eder.
 - Test kuralları: `me`'deki mevcut mesajlar (ör. 480/483/484) `me`'ye forward edilir; gruplara yazma yok; `a` hesabı yok; Telegram'dan silme yok. Yeni `me` mesajları (forward çıktıları) küçük ve az sayıda tutulur; QA raporunda ID'leri listelenir. `drop_author`/`drop_media_captions` davranışı canlı `me` forward'ı ile doğrulanır (kaynak medya caption'lı küçük video: 480 veya 484). `ChatForwardsRestrictedError` canlı test edilemezse not edilir (korunan içerik yok).
-- Dosya sahipliği: backend `tgapi/**`, `docs/openapi.json`, `data/FORWARD_NOTES.md`, `scripts/smoke_test.py`; AI/docs `mcp_server.py`, `tgapi_client.py`, `README.md` (telegram-api), `docs/AI_KULLANIM.md`, `llms.txt`, `examples/**`, kök `README.md`; QA `tests/**` (+ `tests/QA-FORWARD-RAPORU.md`). Çapraz dosya düzenlenmez; CONTRACT.md root'a aittir.
+- Dosya sahipliği: backend `tgapi/**`, `docs/openapi.json`, `docs/notes/FORWARD_NOTES.md`, `scripts/smoke_test.py`; AI/docs `clients/tgapi_mcp/`, `clients/tgapi_client/`, `README.md` (telegram-api), `docs/AI_KULLANIM.md`, `llms.txt`, `examples/**`, kök `README.md`; QA `tests/**` (+ `tests/reports/QA-FORWARD-RAPORU.md`). Çapraz dosya düzenlenmez; CONTRACT.md root'a aittir.
 
 ## 19. Albüm / çoklu dosya (`POST /v1/albums`) — ek (16.12.2026)
 
@@ -507,7 +507,7 @@ Hedef: **tek job içinde 1..10 dosyayı tek Telegram medya grubu (album) olarak*
 - CLI: `album` komutu: `--file` (tekrarlı; her biri `yol` veya `yol::caption` biçiminde — v1 için en basit biçim; `--caption` tekrarı ile eşleştirme alternatif olabilir; backend/CLI ajanı belirler ve README'de örnekler), `--target` (zorunlu), `--topic`, `--reply-to`, `--silent`, `--part-size-kb`, `--concurrency`, `--account`, `--idempotency-key`, `--wait`, `--wait-timeout`, `--json`. `jobs --kind album` kabul eder.
 - Bilinen sınırlar: tek albümde en fazla 10 öğe; foto öğesi ayrı gönderim tipi olarak desteklenmez (mevcut upload gibi doküman olarak gider); albüm öğeleri sırayla yüklenir (paralel dosya yükleme yok); dry-run yok; altyazının istemcide görünmesi Telegram istemcisine ve medya grubunun korunmasına bağlıdır (API tarafında `.srt` aynı albümde doküman olarak gider); albüm caption davranışı istemciye bağlıdır (foto albümlerinde tek caption kuralı; doküman/videolarda öğe başına caption).
 - Test kuralları: YALNIZ `me`; gruplara yazma yok; `a` hesabı yok; silme yok. Canlı albüm testi `me`'ye 2 öğeli (küçük video + `.srt` metin dosyası) en fazla 1-2 albüm gönderir (yeni me mesajları 2-4); validation/limit/hata testleri mesaj göndermez. Küçük video mevcut test varlıklarından (ör. 480/484'ün dosyası varsa yeniden kullanılamaz; `/tmp` altında test amaçlı 1 sn'lik küçük mp4 üretilebilir — ffmpeg mevcut, mevcut testlerde kullanılıyor; dosyalar `/tmp`'de temizlenir). `.srt` dosyası `/tmp` altında üretilip temizlenir. Yeni me mesaj ID'leri QA raporunda listelenir.
-- Dosya sahipliği: backend `tgapi/**`, `docs/openapi.json`, `data/ALBUM_NOTES.md`, `scripts/smoke_test.py`; AI/docs `mcp_server.py`, `tgapi_client.py`, `README.md` (telegram-api), `docs/AI_KULLANIM.md`, `llms.txt`, `examples/**`, kök `README.md`; QA `tests/**` (+ `tests/QA-ALBUM-RAPORU.md`). CONTRACT.md root'a aittir.
+- Dosya sahipliği: backend `tgapi/**`, `docs/openapi.json`, `docs/notes/ALBUM_NOTES.md`, `scripts/smoke_test.py`; AI/docs `clients/tgapi_mcp/`, `clients/tgapi_client/`, `README.md` (telegram-api), `docs/AI_KULLANIM.md`, `llms.txt`, `examples/**`, kök `README.md`; QA `tests/**` (+ `tests/reports/QA-ALBUM-RAPORU.md`). CONTRACT.md root'a aittir.
 
 ### 19.1 Uygulama düzeltmesi — Telegram medya grubu homojenlik kısıtı (canlı doğrulandı, 16.12.2026)
 

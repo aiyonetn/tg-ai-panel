@@ -27,18 +27,18 @@
 #                  grouped_id, result.groups tek koşu.
 #     --sse        dry-run job ile `curl -N` SSE akışı (yavaş; mesaj göndermez)
 #     --webhook    webhook `test` ucu + dry-run job tetikleme (gerçek POST atar;
-#                  önce alıcı: examples/webhook_receiver.py); sonunda enabled:false
+#                  önce alıcı: examples/webhook/webhook_receiver.py); sonunda enabled:false
 #     --webhook-url URL  test/tetikleme için alıcı URL'si (vars. http://127.0.0.1:8765/hook)
 #
-#     bash examples/curl_examples.sh                 # güvenli (salt okunur + dry_run)
-#     bash examples/curl_examples.sh --send          # + `me` hedefine küçük gerçek gönderim
-#     bash examples/curl_examples.sh --download      # + me'deki küçük dosyayı /tmp'ye indir
-#     bash examples/curl_examples.sh --forward       # + me'deki mevcut mesajı me'ye forward et
-#     bash examples/curl_examples.sh --album         # + me'ye video + .srt tek job (karışık sınıf → ayrı mesajlar)
-#     bash examples/curl_examples.sh --sse           # + dry-run job ile SSE curl -N
-#     bash examples/curl_examples.sh --webhook       # + webhook test + dry-run tetikleme
-#     bash examples/curl_examples.sh --dry-mb 64     # dry-run dosya boyutu (vars. 32 MiB)
-#     bash examples/curl_examples.sh --help
+#     bash examples/curl/curl_examples.sh                 # güvenli (salt okunur + dry_run)
+#     bash examples/curl/curl_examples.sh --send          # + `me` hedefine küçük gerçek gönderim
+#     bash examples/curl/curl_examples.sh --download      # + me'deki küçük dosyayı /tmp'ye indir
+#     bash examples/curl/curl_examples.sh --forward       # + me'deki mevcut mesajı me'ye forward et
+#     bash examples/curl/curl_examples.sh --album         # + me'ye video + .srt tek job (karışık sınıf → ayrı mesajlar)
+#     bash examples/curl/curl_examples.sh --sse           # + dry-run job ile SSE curl -N
+#     bash examples/curl/curl_examples.sh --webhook       # + webhook test + dry-run tetikleme
+#     bash examples/curl/curl_examples.sh --dry-mb 64     # dry-run dosya boyutu (vars. 32 MiB)
+#     bash examples/curl/curl_examples.sh --help
 #
 # Gereksinimler: bash, curl, python3 (JSON biçimlendirme). API anahtarı `.env`
 # dosyasından (TGAPI_API_KEY) veya ortamdan okunur; ekrana YAZILMAZ.
@@ -48,7 +48,7 @@
 
 set -u
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [ -f "$ROOT/.env" ]; then
   set -a
   # shellcheck disable=SC1091
@@ -94,7 +94,7 @@ while [ $# -gt 0 ]; do
       exit 0
       ;;
     *)
-      echo "Bilinmeyen argüman: $1 (kullanım: bash examples/curl_examples.sh [--send] [--download] [--forward] [--album] [--sse] [--webhook] [--webhook-url URL] [--dry-mb N])" >&2
+      echo "Bilinmeyen argüman: $1 (kullanım: bash examples/curl/curl_examples.sh [--send] [--download] [--forward] [--album] [--sse] [--webhook] [--webhook-url URL] [--dry-mb N])" >&2
       exit 2
       ;;
   esac
@@ -389,7 +389,7 @@ if [ -n "$WH_ID" ]; then
     fi
   else
     echo
-    echo "-- 9f-4) test teslimatı atlandı (gerçek POST atar): bash examples/curl_examples.sh --webhook"
+    echo "-- 9f-4) test teslimatı atlandı (gerçek POST atar): bash examples/curl/curl_examples.sh --webhook"
     echo "-- 9f-5) uçtan uca job tetikleme atlandı (opt-in): --webhook"
   fi
 
@@ -418,7 +418,7 @@ if [ "$SSE" = "1" ]; then
     echo "-- (akış bitti: event: job ... event: end; SSE EventSource başlık gönderemez → fetch/curl -H kullanın)"
   fi
 else
-  echo "SSE bölümü atlandı (opt-in): bash examples/curl_examples.sh --sse"
+  echo "SSE bölümü atlandı (opt-in): bash examples/curl/curl_examples.sh --sse"
   echo "  Örnek: curl -N -H \"X-API-Key: \$TGAPI_API_KEY\" \"$BASE/v1/jobs/JOB_ID/events?timeout_seconds=60\""
 fi
 
@@ -467,7 +467,7 @@ print(cands[0][1] if cands else "")')"
     echo "UYARI: me'de <=2 MiB küçük dosya mesajı bulunamadı; indirme örneği atlandı." >&2
   fi
 else
-  echo "İndirme bölümü atlandı (opt-in): bash examples/curl_examples.sh --download"
+  echo "İndirme bölümü atlandı (opt-in): bash examples/curl/curl_examples.sh --download"
   echo "  Yalnızca me'deki mevcut küçük dosya /tmp'ye indirilir; çıkışta geçici dizin silinir."
 fi
 
@@ -501,7 +501,7 @@ print(items[0].get("id") if items and items[0].get("id") else "")')"
     echo "UYARI: me'de forward edilecek mesaj bulunamadı; iletme örneği atlandı." >&2
   fi
 else
-  echo "İletme bölümü atlandı (opt-in): bash examples/curl_examples.sh --forward"
+  echo "İletme bölümü atlandı (opt-in): bash examples/curl/curl_examples.sh --forward"
   echo "  Yalnızca me'deki mevcut bir mesaj me'ye forward edilir (yeni mesaj oluşur)."
 fi
 
@@ -550,7 +550,7 @@ print(json.dumps({"target":"me","items":[
     api GET "/v1/jobs?kind=album&limit=5" | pretty
   fi
 else
-  echo "Albüm bölümü atlandı (opt-in): bash examples/curl_examples.sh --album"
+  echo "Albüm bölümü atlandı (opt-in): bash examples/curl/curl_examples.sh --album"
   echo "  Küçük video + .srt altyazı me'ye TEK albüm job'ı olarak gönderilir; ffmpeg varsa karışık sınıf →"
   echo "  ayrı ardışık mesajlar (grouped=false, result.groups), ffmpeg yoksa iki belge → grouped=true; yeni mesajlar oluşur."
 fi
@@ -643,9 +643,9 @@ show_err "10i) Forum olmayan sohbet + topic filtresi → 400 NOT_A_FORUM:" \
 echo
 if [ "$SEND" != "1" ]; then
   echo "### 11) GERÇEK GÖNDERİM atlandı (küçük dosya → me; POST /v1/uploads, target=me)"
-  echo "    Çalıştırmak için: bash examples/curl_examples.sh --send"
+  echo "    Çalıştırmak için: bash examples/curl/curl_examples.sh --send"
   echo "### 12) GERÇEK GÖNDERİM atlandı (metin mesajı → me; POST /v1/messages, target=me)"
-  echo "    Çalıştırmak için: bash examples/curl_examples.sh --send"
+  echo "    Çalıştırmak için: bash examples/curl/curl_examples.sh --send"
   echo
   echo "Güvenli örnekler tamamlandı. Gerçek gönderim yapılmadı."
   echo "Opt-in: --download (me'deki küçük dosyayı /tmp'ye indir), --forward (me'deki mesajı me'ye forward et), --album (video + .srt me'ye tek job; ffmpeg varsa karışık sınıf → ayrı ardışık mesajlar, grouped=false; ffmpeg yoksa iki belge → grouped=true), --sse (dry-run job + curl -N), --webhook (test + tetikleme; alıcı gerekir)."

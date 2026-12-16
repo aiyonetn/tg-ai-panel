@@ -23,8 +23,9 @@ import httpx
 import pytest
 
 TESTS_DIR = Path(__file__).resolve().parent
+HELPERS_DIR = TESTS_DIR / "helpers"
 REPO_ROOT = TESTS_DIR.parent
-for _p in (str(TESTS_DIR), str(REPO_ROOT)):
+for _p in (str(HELPERS_DIR), str(TESTS_DIR), str(REPO_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 

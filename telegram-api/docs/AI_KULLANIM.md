@@ -27,8 +27,8 @@ Kısa özet: [llms.txt](../llms.txt).
 | Şema | `GET /openapi.json` veya [docs/openapi.json](openapi.json) |
 | Forum/topic uçları | `GET /v1/chats/{chat}/topics`, `GET /v1/chats/{chat}/topics/{topic_id}`, `GET /v1/messages?topic=ID` (salt okunur); `topic` gövde alanı ile konuya gönderim — §8 |
 | Yeni uçlar (bu batch) | `GET /v1/search` (arama), `POST /v1/uploads/precheck` + `uploads` `precheck:true`, `POST /v1/downloads`, `POST /v1/forward` (iletme), `POST /v1/albums` (albüm/çoklu dosya; 1..10 öğe tek job; aynı sınıf tek Telegram grubu, karışık sınıf video + altyazı ayrı ardışık mesajlar), `GET /v1/jobs/{id}/events` (SSE), `/v1/webhooks*` (webhook kaydı/liste/patch/test/deliveries), `reply_to_message_id` (mesaj/upload), `duration`/`width`/`height` + `file_sha256` — §8b |
-| İstemciler | `tgapi_client.py` (CLI/Python; `search`, `precheck`, `download`, `forward`, `album`, `webhook`, `events` dahil), `mcp_server.py` (**14 araç**; webhook MCP aracı yok) |
-| Örnekler | [examples/curl_examples.sh](../examples/curl_examples.sh), [examples/python_client_demo.py](../examples/python_client_demo.py), [examples/mcp_test.py](../examples/mcp_test.py), [examples/webhook_receiver.py](../examples/webhook_receiver.py) |
+| İstemciler | `clients.tgapi_client` (`python -m clients.tgapi_client`; CLI/Python, `search`, `precheck`, `download`, `forward`, `album`, `webhook`, `events` dahil), `clients.tgapi_mcp` (`python -m clients.tgapi_mcp`; **14 araç**; webhook MCP aracı yok) |
+| Örnekler | [examples/curl/curl_examples.sh](../examples/curl/curl_examples.sh), [examples/python/python_client_demo.py](../examples/python/python_client_demo.py), [examples/mcp/mcp_test.py](../examples/mcp/mcp_test.py), [examples/webhook/webhook_receiver.py](../examples/webhook/webhook_receiver.py) |
 | Web arayüzü | **Yok / kapsam dışı** (ürün adı TG AI Panel kalır; tarayıcıdan yükleme yok) |
 
 ### Yanıt zarfı
@@ -104,7 +104,7 @@ tek başına yeterli değildir; **`ok` ve `error.code` alanlarını kontrol edin
     yalnız create yanıtında düz metin döner; webhook **silme ucu yoktur**
     (`PATCH {"enabled":false}`). Ayrıntı: §8b.
 15. **SSE'de başlık gerekir:** `EventSource` özel başlık gönderemez; `curl -N
-    -H "X-API-Key: ..."`, `fetch` veya `tgapi_client.py events` kullanın.
+    -H "X-API-Key: ..."`, `fetch` veya `python -m clients.tgapi_client events` kullanın.
     Anahtarı query'ye koymayın. Ayrıntı: §8b.
 16. **Yanıt (reply) ve medya meta verisi:** `reply_to_message_id` yalnız
     `POST /v1/messages` / `POST /v1/uploads` gövdesindedir; canlı yanıt testi
@@ -231,7 +231,7 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" \
 
 - `timed_out: true` **hata değildir**; süre dolmuştur, job hâlâ çalışıyor
   olabilir. `GET /v1/jobs/{id}` ile durumu okuyun ve gerekirse tekrar bekleyin
-  (veya `tgapi_client.py wait <id> --timeout 60`).
+  (veya `python -m clients.tgapi_client wait <id> --timeout 60`).
 - `POST /v1/jobs/{id}/cancel`: `queued` ise anında `canceled`; çalışıyorsa
   parça bitince durur, mesaj gönderilmez.
 - `POST /v1/jobs/{id}/retry`: yalnızca `failed`/`canceled` için yeni job
@@ -411,12 +411,12 @@ curl -s -X POST "$BASE/v1/messages" -H "$KEY_HDR" -H 'Content-Type: application/
 Dosyayı işiniz bitince `rm -f "$FILE"` ile silebilirsiniz (API'de silme yok;
 yerel geçici dosya temizliği sizin sorumluluğunuzdur).
 
-### Python (`tgapi_client.py`)
+### Python (`clients.tgapi_client`)
 
 ```python
 import sys
 sys.path.insert(0, "/home/claudecodexsever/Projeler/3/telegram-api")
-from tgapi_client import TGAPIClient, wait_for_job, ApiError
+from clients.tgapi_client import TGAPIClient, wait_for_job, ApiError
 
 client = TGAPIClient()                      # TGAPI_URL + TGAPI_API_KEY (env/.env)
 health = client.health()
@@ -437,7 +437,7 @@ else:
     print("hata:", final_job["error"])      # örn. FLOOD_WAIT / UPLOAD_FAILED
 ```
 
-CLI karşılığı: `python tgapi_client.py upload --path /tmp/kucuk.txt --target me
+CLI karşılığı: `python -m clients.tgapi_client upload --path /tmp/kucuk.txt --target me
 --caption "TGAPI AI test" --idempotency-key ai-ornek-001 --wait --json`.
 
 ---
@@ -493,7 +493,7 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" \
 - `count` Telegram'ın toplam sayısıdır; **General (id=1)** listede olabilir →
   `len(items) != count` olabilir (ör. 9 öğe, `count=8`). `limit` 1..100
   (vars. 50).
-- CLI: `.venv/bin/python tgapi_client.py topics --chat -1003930719892 --limit 3`
+- CLI: `.venv/bin/python -m clients.tgapi_client topics --chat -1003930719892 --limit 3`
   (okunaklı tablo) veya `--json` (tek satır zarf).
 - MCP: `tg_list_topics {"chat": "-1003930719892", "limit": 10}` (isteğe bağlı
   `q`, `account`).
@@ -510,7 +510,7 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" \
 ```
 
 `data`: `{chat, topic}`. CLI:
-`.venv/bin/python tgapi_client.py topics --chat -1003930719892 --topic-id 180`.
+`.venv/bin/python -m clients.tgapi_client topics --chat -1003930719892 --topic-id 180`.
 
 ### 4) Konunun mesajlarını oku
 
@@ -525,7 +525,7 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" \
   gösterir (`{"reply_to_msg_id": 154, "reply_to_top_id": null}`).
 - `topic` yoksa davranış eskisi gibidir. Forum olmayan sohbette `topic`
   verilirse **400 `NOT_A_FORUM`**; `topic=0`/metin → 422 `VALIDATION_ERROR`.
-- CLI: `.venv/bin/python tgapi_client.py messages --chat -1003930719892
+- CLI: `.venv/bin/python -m clients.tgapi_client messages --chat -1003930719892
   --topic 154 --limit 3`.
 - MCP: `tg_get_messages {"chat": "-1003930719892", "topic": 154, "limit": 3}`.
 
@@ -598,8 +598,8 @@ curl -s -X POST "$B/v1/messages" -H "X-API-Key: $TGAPI_API_KEY" \
 #    → result.reply_to.reply_to_msg_id == 450, result.reply_to_message_id == 450
 ```
 
-- CLI: `tgapi_client.py search --q Eileen --chat -1003930719892 --topic 180`
-  → `tgapi_client.py send --target me --text "yanıt" --reply-to 450 --wait`
+- CLI: `python -m clients.tgapi_client search --q Eileen --chat -1003930719892 --topic 180`
+  → `python -m clients.tgapi_client send --target me --text "yanıt" --reply-to 450 --wait`
   (veya `upload ... --reply-to 450 --precheck --wait`; dosya yanıtı
   `verification.reply_to_ok=true` döner).
 - MCP: `tg_search {"q":"Eileen","chat":"-1003930719892","topic":180,"limit":5}`
@@ -633,7 +633,7 @@ curl -s -X POST "$B/v1/uploads" -H "X-API-Key: $TGAPI_API_KEY" \
   -d '{"file_path":"/tmp/kucuk.bin","target":"me","caption":"…","precheck":true}'
 ```
 
-- CLI: `tgapi_client.py precheck --path /tmp/tgapi_precheck.bin --target -1003930719892 --topic 180 --caption "$CAP"`
+- CLI: `python -m clients.tgapi_client precheck --path /tmp/tgapi_precheck.bin --target -1003930719892 --topic 180 --caption "$CAP"`
   → `exists`, `matches` (msg/job, nedenler, belge), `scanned`. Eşleşme varsa
   upload komutunda `--precheck` **çıkış 1 + `DUPLICATE_UPLOAD`** zarfı verir
   (job yok); `--json` ile makine okunur.
@@ -652,11 +652,11 @@ curl -s -X POST "$B/v1/uploads" -H "X-API-Key: $TGAPI_API_KEY" \
 
 ### 3) Upload/indirme sonrası otomasyon: webhook + SSE (Stremio örneği)
 
-Webhook'lar **REST** iledir; MCP aracı yoktur. CLI: `tgapi_client.py webhook ...`.
+Webhook'lar **REST** iledir; MCP aracı yoktur. CLI: `python -m clients.tgapi_client webhook ...`.
 
 ```bash
 # 0) Yerel alıcı (HMAC doğrular; job.done'da Stremio indeks tetikleme örneği basar)
-.venv/bin/python examples/webhook_receiver.py --register --events job.done --timeout 120
+.venv/bin/python examples/webhook/webhook_receiver.py --register --events job.done --timeout 120
 #    --register: webhook'u oluşturur (http://127.0.0.1:8765/hook, secret üretir),
 #    çıkışta PATCH enabled:false yapar (silme yok). Test: --self-test (14 kontrol).
 
@@ -709,7 +709,7 @@ payload = json.loads(raw_body)
   (`secret_set:true`). **DELETE yok** → `PATCH {"enabled":false}`.
 - **SSE (pull/akış):** `GET /v1/jobs/{job_id}/events?timeout_seconds=60`
   (`curl -N -H "X-API-Key: ..." -H 'Accept: text/event-stream' ...` veya
-  `tgapi_client.py events JOB_ID`). `event: job` (public job JSON; her
+  `python -m clients.tgapi_client events JOB_ID`). `event: job` (public job JSON; her
   değişimde/~1 sn), terminalde son `event: job` + `event: end`
   (`{"job_id","status"}`), süre dolarsa `event: timeout`, ~10 sn'de bir
   `: ping`. Auth zorunlu; `EventSource` başlık gönderemez (anahtarı query'ye
@@ -736,7 +736,7 @@ curl -s -X POST "$B/v1/downloads" -H "X-API-Key: $TGAPI_API_KEY" \
   -d '{"message_link":"https://t.me/c/3930719892/256","dest_dir":"/tmp/tgapi_indirilenler"}'
 ```
 
-- CLI: `tgapi_client.py download --chat me --message-id 444 --dest-dir /tmp/tgapi_indirilenler --wait`
+- CLI: `python -m clients.tgapi_client download --chat me --message-id 444 --dest-dir /tmp/tgapi_indirilenler --wait`
   (insan çıktısı path/size/sha256/doğrulama; `--json` zarf); `--message-link URL`
   veya `--chat`+`--message-id` (ikisi birlikte → çıkış 2); `--wait-timeout 1800`.
   İzleme: `jobs --kind download`, `wait JOB_ID`, `cancel JOB_ID`, `retry JOB_ID`.
@@ -801,7 +801,7 @@ curl -s -X POST "$B/v1/forward" -H "X-API-Key: $TGAPI_API_KEY" \
   job `failed` + `FORWARD_NOT_ALLOWED` (403, `retryable=false`, yeniden
   denemeyin); diğer RPC → job `failed` + `FORWARD_FAILED` (502,
   `retryable=true`); flood → `FLOOD_WAIT` (429, retryable).
-- CLI: `tgapi_client.py forward --chat me --message-id 480 --target me --wait`
+- CLI: `python -m clients.tgapi_client forward --chat me --message-id 480 --target me --wait`
   (insan çıktısı: kaynak/hedef/gönderen/doğrulama; `--json` zarf);
   `--message-link URL` veya `--chat`+`--message-id` (ikisi birlikte / eksik →
   çıkış 2); `--hide-author`, `--drop-media-captions` (`--hide-author`'sız →
@@ -929,7 +929,7 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/jobs/JOB_ID/wait?timeout_seconds=1
   yoktur (`null`). Retry öncesi kısmi gönderimde hangi mesajların gittiğini
   `GET /v1/messages?chat=me` ile kontrol edin. `cancel_event` koşular arasında
   tetiklenirse önceki koşuların gönderilmiş mesajları da geri alınamaz (silme yok).
-- CLI: `tgapi_client.py album --file "/tmp/bolum.mp4::🎬 Bölüm 1" --file
+- CLI: `python -m clients.tgapi_client album --file "/tmp/bolum.mp4::🎬 Bölüm 1" --file
   /tmp/bolum.srt --target me --wait` (`--file` tekrarlı; değer `yol` veya
   `yol::caption`, caption içinde `::` yok; `--topic`, `--reply-to`, `--silent`,
   `--part-size-kb`, `--concurrency`, `--account`, `--idempotency-key`, `--wait`,
@@ -1004,8 +1004,8 @@ mesaj gitmez), `TARGET_INVALID`,
 
 ## 9. MCP araçları (stdio)
 
-`mcp_server.py` bir MCP istemcisi tarafından alt süreç olarak başlatılır
-(`python3 mcp_server.py`); stdout'a yalnızca JSON-RPC yazar. Kurulum örnekleri
+`clients.tgapi_mcp` bir MCP istemcisi tarafından alt süreç olarak başlatılır
+(`python3 -m clients.tgapi_mcp`); stdout'a yalnızca JSON-RPC yazar. Kurulum örnekleri
 README'de "MCP kurulumu" bölümündedir.
 
 | Araç | Zorunlu | Opsiyonel | Dönen `data` |
@@ -1090,7 +1090,7 @@ bile `isError:false`).
 `tg_upload_file(precheck=true)` eşleşmede `isError:true` +
 `DUPLICATE_UPLOAD` + `details.matches` + `hint` döner; `tg_send_message` ve
 `tg_upload_file` `reply_to_message_id` alır. **Webhook'lar için MCP aracı
-yoktur** (REST/`tgapi_client.py webhook`); SSE için `tgapi_client.py events` /
+yoktur** (REST/`python -m clients.tgapi_client webhook`); SSE için `python -m clients.tgapi_client events` /
 `curl -N` kullanılır. Ayrıntı: §8b.
 
 ---
@@ -1145,7 +1145,7 @@ Sistem talimatı olarak kullanabileceğiniz kısa metin:
 | "Bu videoyu caption'ı olmadan ilet" | `tg_forward {"chat":"me","message_id":480,"target":"me","hide_author":true,"drop_media_captions":true,"wait_seconds":120}` | `drop_media_captions` `hide_author=true` ister; yoksa `isError:true` + `VALIDATION_ERROR`; `verification.caption_dropped` bakın |
 | "Bu videoyu altyazısıyla birlikte Kaydedilenler'e gönder: /tmp/bolum.mp4 + /tmp/bolum.srt" | `tg_send_album {"target":"me","items":[{"file_path":"/tmp/bolum.mp4","caption":"🎬 Bölüm 1","as":"video"},{"file_path":"/tmp/bolum.srt"}],"wait_seconds":180}` | `isError:false`; video + `.srt` aynı job'da (`kind=album`); karışık sınıf → ayrı ardışık mesajlar: `grouped=false`, `grouped_id=null`, `result.groups` 2 tek-öğeli koşu (ikinci kuyruk yok); `result.count`, `message_ids`, `items[].media_type`/`subtitle`/`grouped_id`, öğe başına `verification.size_ok`; `.srt` auto'da doküman; `dry_run` yok; `items` yok/boş/>10 → `isError:true` + `VALIDATION_ERROR` |
 | "Bölüm yüklenince Stremio indeksime ekle" | Webhook: `POST /v1/webhooks {"url":"http://127.0.0.1:8765/hook","events":["job.done"],"secret":"…"}`; alıcı `X-TGAI-Signature` doğrular (ham gövde + HMAC-SHA256); `job.done` + `kind=upload` → `result` alanlarını indeksle | MCP aracı yok (REST); at-least-once → `delivery_id` ile idempotent; 3 deneme (1 sn/5 sn); secret yalnız create'te |
-| "Yükleme bitince bana haber ver / akışı izle" | Webhook (`job.done`/`job.failed`) veya `tgapi_client.py events JOB_ID` / `curl -N .../events` | SSE auth başlığı ister; `EventSource` başlık gönderemez; `event: end` `status=done` → başarı |
+| "Yükleme bitince bana haber ver / akışı izle" | Webhook (`job.done`/`job.failed`) veya `python -m clients.tgapi_client events JOB_ID` / `curl -N .../events` | SSE auth başlığı ister; `EventSource` başlık gönderemez; `event: end` `status=done` → başarı |
 | "Bu videonun süresi/çözünürlüğü ne? (ffprobe'suz)" | `tg_get_messages {"chat":"-1003930719892","topic":180,"limit":1}` → `media.document.duration/width/height` | 256: `duration=677.0`, `width=1600`, `height=900`; `null` ise belge/video attribute'u yok |
 
 ---
@@ -1165,7 +1165,7 @@ Sistem talimatı olarak kullanabileceğiniz kısa metin:
 | `timed_out: true` | Hata değil; süre doldu. `tg_get_job` + `tg_wait_job` ile devam edin. |
 | `NOT_A_FORUM` (400) | Topic ucu forum grubu olmayan sohbete (`me`, normal grup/kanal) uygulandı. `GET /v1/chats/{chat}` → `is_forum: true` olan bir forum grubu seçin; `tg_list_topics`/`messages?topic=` yalnız forumda çalışır. |
 | `TOPIC_NOT_FOUND` (404) | Konu ID'si yok. `GET /v1/chats/{chat}/topics` (veya `tg_list_topics`) listesindeki `id` ile karşılaştırın; `999999` örneği 404 döner. |
-| MCP yanıt vermiyor | `python3 mcp_server.py`'yi elle test edin; stdout'a log karışmamalı (loglar stderr). `.env`/`TGAPI_API_KEY` erişilebilir mi? `python examples/mcp_test.py` (62 kontrol). |
+| MCP yanıt vermiyor | `python3 -m clients.tgapi_mcp`'yi elle test edin; stdout'a log karışmamalı (loglar stderr). `.env`/`TGAPI_API_KEY` erişilebilir mi? `python examples/mcp/mcp_test.py` (62 kontrol). |
 | `DUPLICATE_UPLOAD` (409) | `precheck:true` eşleşme buldu; job oluşmadı. `details.matches`/`scanned` inceleyin; kullanıcıya gösterin. Gerçekten yeni kopya isteniyorsa `precheck` olmadan veya yeni `idempotency_key` ile gönderin. |
 | `NO_MEDIA` (job failed) | Mesajda medya/belge yok; `media.document` dolu bir mesaj seçin (`GET /v1/messages`). MCP'de `isError:false` + `job.status:"failed"` beklenir. |
 | `LINK_INVALID` / `DEST_INVALID` | Link `t.me/c/...` veya `t.me/<kullanıcıadı>/...` biçiminde değil; ya da `dest_dir` dosya/izi dışı veya `filename` güvenli tek ad değil. `/tmp` altında mutlak dizin kullanın. |
@@ -1176,10 +1176,10 @@ Sistem talimatı olarak kullanabileceğiniz kısa metin:
 | Albümde retry sonrası çift mesaj / kısmi gönderim | Çok koşullu albümde (ör. video + `.srt`) ilk koşu gönderildikten sonra sonraki koşu hata verirse job `failed` olur; ilk koşunun mesajları kalır. `retry` aynı isteği yeni job olarak çalıştırır: tüm öğeler yeniden yüklenir ve ilk koşu dahil tüm koşular yeniden gönderilir → **çift mesaj riski (dedupe yok)**. `result.groups` yalnızca başarılı (`done`) job'da vardır; `failed`/`canceled` job'da `result` yoktur (`null`). Retry öncesi kısmi gönderimde hangi mesajların gittiğini `GET /v1/messages?chat=me` ile kontrol edin. `cancel_event` koşular arasında tetiklenirse önceki koşuların mesajları da geri alınamaz. |
 | Albümde video + `.srt` tek grupta / altyazı videoya bağlanmıyor | Telegram farklı medya sınıflarını aynı grupta kabul etmez (`400 MEDIA_INVALID`); backend `media_class` başına ardışık koşulara böler. Video + `.srt` → `grouped=false`, `grouped_id=null`, `result.groups` 2 tek-öğeli koşu; yine tek job'dur (ikinci kuyruk yok). Altyazının Telegram istemcisinde videoya otomatik bağlanması **doğrulanmadı**; bu API tek grup içinde garanti edemez ve ürün vaadi değildir. Tek grup istiyorsanız tüm öğeler aynı sınıf olmalıdır (tümü belge; video `as=document` + `.srt` grupta birleşir ama video oynatımı/attribute'u kaybolur — önerilmez). `result.groups`/`grouped`/`items[].media_type`/`items[].subtitle` alanlarına bakın. |
 | Albüm `422 VALIDATION_ERROR` | `items` 1..10 öğe olmalı, her öğede `file_path` bulunmalı, `dry_run` yoktur (bilinmeyen alan 422), `target` zorunlu; `--file`/`--target` eksik veya >10 öğe CLI'da çıkış 2'dir (HTTP isteği yok). |
-| Webhook `delivered:false` | Alıcı çalışmıyor/2xx dönmüyor olabilir. `examples/webhook_receiver.py --self-test`; `GET /v1/webhooks/{id}/deliveries` → `last_status_code`/`last_error`; `test` tek deneme atar, job olayları 3 deneme. |
+| Webhook `delivered:false` | Alıcı çalışmıyor/2xx dönmüyor olabilir. `examples/webhook/webhook_receiver.py --self-test`; `GET /v1/webhooks/{id}/deliveries` → `last_status_code`/`last_error`; `test` tek deneme atar, job olayları 3 deneme. |
 | Webhook imzası doğrulanmıyor | Ham gövde + secret ile `HMAC-SHA256`; `X-TGAI-Signature: sha256=<hex>`. JSON'u yeniden serialize etmeyin; secret yalnız create'te düz metin (kayıpsa `PATCH {"secret":"yeni-en-az-8-karakter"}`). |
 | Webhook silinmiyor / DELETE 405 | Tasarım: silme ucu yok; `PATCH {"enabled":false}` (kayıt listede kalır, teslimat gitmez). |
-| SSE 401 / EventSource bağlanmıyor | SSE auth zorunlu; `EventSource` başlık gönderemez. `curl -N -H "X-API-Key: ..." -H 'Accept: text/event-stream'` veya `tgapi_client.py events JOB_ID`; anahtarı query'ye koymayın. |
+| SSE 401 / EventSource bağlanmıyor | SSE auth zorunlu; `EventSource` başlık gönderemez. `curl -N -H "X-API-Key: ..." -H 'Accept: text/event-stream'` veya `python -m clients.tgapi_client events JOB_ID`; anahtarı query'ye koymayın. |
 | SSE hemen kapanıyor / `event: timeout` | Job zaten terminal olabilir (hemen `job` + `end`) veya `timeout_seconds` doldu (`event: timeout`); job yoksa 404 JSON. `job_id`'yi `jobs`/`upload --json` ile doğrulayın. |
 | Arama boş/eksik | Global arama Telegram aramasına bağlı; forum konusu araması son 200 konu mesajında yerel filtre (eskiler görünmeyebilir); `chat`+`topic` ve `is_forum` doğru mu? |
 | `aes_backend` `pyaes`/`libssl` | `cryptg` yüklenmemiş; yavaş yol. Kurulum notu README'de. |
@@ -1196,10 +1196,10 @@ paylaşma; sunucuyu 0.0.0.0'a açma.
 - [README.md](../README.md) — kurulum, API tablosu, MCP kurulumu, sorun giderme
 - [llms.txt](../llms.txt) — AI için kısa özet + uç listesi
 - [docs/openapi.json](openapi.json) — OpenAPI 3 şeması (sunucudan alınmıştır)
-- [examples/curl_examples.sh](../examples/curl_examples.sh) — güvenli + `--send`/`--download`/`--forward`/`--album`/`--sse`/`--webhook` örnekleri
-- [examples/python_client_demo.py](../examples/python_client_demo.py) — Python istemci demosu
-- [examples/webhook_receiver.py](../examples/webhook_receiver.py) — yerel webhook alıcısı (HMAC, retry, Stremio tetikleme örneği)
-- [examples/mcp_test.py](../examples/mcp_test.py) — MCP stdio duman testi (62 kontrol; 14 araç)
-- [tgapi_client.py](../tgapi_client.py) — Python istemcisi + CLI
-- [mcp_server.py](../mcp_server.py) — MCP stdio sunucusu
+- [examples/curl/curl_examples.sh](../examples/curl/curl_examples.sh) — güvenli + `--send`/`--download`/`--forward`/`--album`/`--sse`/`--webhook` örnekleri
+- [examples/python/python_client_demo.py](../examples/python/python_client_demo.py) — Python istemci demosu
+- [examples/webhook/webhook_receiver.py](../examples/webhook/webhook_receiver.py) — yerel webhook alıcısı (HMAC, retry, Stremio tetikleme örneği)
+- [examples/mcp/mcp_test.py](../examples/mcp/mcp_test.py) — MCP stdio duman testi (62 kontrol; 14 araç)
+- [clients/tgapi_client/](../clients/tgapi_client/) — Python istemcisi + CLI
+- [clients/tgapi_mcp/](../clients/tgapi_mcp/) — MCP stdio sunucusu
 - [CONTRACT.md](../CONTRACT.md) — ürün sözleşmesi (tek doğruluk kaynağı)

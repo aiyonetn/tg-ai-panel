@@ -9,7 +9,7 @@ Yerel Telegram kullanıcı hesabı için yüksek hızlı **dosya yükleme + mesa
 yönetimi** REST/JSON API'si (v0.1.0). `cryptg` + 512 KiB parçalar + tek
 bağlantıda paralel parça (8–16), async job modeli, idempotency, adil hata
 zarfı, `dry_run` hız testi, doğrulama, OpenAPI, stdlib Python istemcisi
-(`tgapi_client.py`) ve MCP stdio sunucusu (`mcp_server.py`; **14 araç**).
+(`python -m clients.tgapi_client`) ve MCP stdio sunucusu (`python -m clients.tgapi_mcp`; **14 araç**).
 
 Bu sürümde ayrıca: **arama** (`GET /v1/search`; global/sohbet/forum konusu),
 **mükerrer ön kontrol** (`POST /v1/uploads/precheck` + `uploads` `precheck:true`
@@ -285,7 +285,7 @@ bildirin. İstemci/MCP ek kodları: `CONNECTION_ERROR` (true), `TIMEOUT` (true),
 Webhook `test` teslim başarısız olsa da HTTP 200 + `delivered:false` döner
 (hata zarfı değil).
 
-## MCP araçları (`mcp_server.py`, stdio; 14 araç)
+## MCP araçları (`clients.tgapi_mcp`, stdio; 14 araç)
 
 `tg_health` · `tg_list_accounts` (account?) · `tg_upload_file` (file_path
 zorunlu; target, topic, caption, as, concurrency, part_size_kb, thumbnail,
@@ -323,42 +323,41 @@ bekler ve `{job,timed_out}` döndürür; `timed_out:true` hata değildir.
 `file_path` yok/boş, `target` yok/boş → `VALIDATION_ERROR` (HTTP'ye gitmez);
 job `failed` (`UPLOAD_FAILED`/`FLOOD_WAIT`/`VIDEO_METADATA_FAILED`…) olsa bile
 `isError:false` döner; `dry_run` yoktur.
-**Webhook'lar için MCP aracı yoktur** (REST/`tgapi_client.py webhook`).
+**Webhook'lar için MCP aracı yoktur** (REST/`.venv/bin/python -m clients.tgapi_client webhook`).
 
-MCP istemci yapılandırması: komut
+MCP istemci yapılandırması: `cwd` `telegram-api/` olacak şekilde komut
 `/home/claudecodexsever/Projeler/3/telegram-api/.venv/bin/python` (veya
-`python3`), argüman
-`/home/claudecodexsever/Projeler/3/telegram-api/mcp_server.py` (stdio); ortam
+`python3`), argümanlar `-m clients.tgapi_mcp` (stdio); ortam
 `TGAPI_URL` (vars. `http://127.0.0.1:8099`) ve `TGAPI_API_KEY` (yoksa
 `telegram-api/.env` okunur). stdout'a yalnızca JSON-RPC yazılır; loglar
-stderr'dedir. Duman testi: `.venv/bin/python examples/mcp_test.py` (62 kontrol).
+stderr'dedir. Duman testi: `.venv/bin/python examples/mcp/mcp_test.py` (62 kontrol).
 
-## CLI (`tgapi_client.py`, stdlib) — kısa örnekler
+## CLI (`clients.tgapi_client`, stdlib) — kısa örnekler
 
 ```bash
 P=.venv/bin/python
-$P tgapi_client.py health
-$P tgapi_client.py search --q "Regular Show" --limit 3
-$P tgapi_client.py search --q Eileen --chat -1003930719892 --topic 180 --json
-$P tgapi_client.py precheck --path /tmp/olcum.bin --target -1003930719892 --topic 180 --caption "…"
-$P tgapi_client.py upload --path /tmp/olcum.bin --target me --precheck --reply-to 450 --wait
-$P tgapi_client.py send --target me --text "yanıt" --reply-to 450 --wait
-$P tgapi_client.py download --chat me --message-id 444 --dest-dir /tmp/tgapi_indirilenler --wait
-$P tgapi_client.py download --message-link https://t.me/c/3930719892/256 --dest-dir /tmp/tgapi_indirilenler --wait
-$P tgapi_client.py forward --chat me --message-id 480 --target me --wait
-$P tgapi_client.py forward --chat me --message-id 480 --target me --hide-author --drop-media-captions --wait
-$P tgapi_client.py album --file "/tmp/bolum.mp4::🎬 Bölüm 1" --file /tmp/bolum.srt --target me --wait
-$P tgapi_client.py album --file /tmp/a.txt --file "/tmp/b.txt::ikinci" --target me --silent --wait --json
-$P tgapi_client.py jobs --kind download --limit 5
-$P tgapi_client.py jobs --kind forward --limit 5
-$P tgapi_client.py jobs --kind album --limit 5
-$P tgapi_client.py webhook list
-$P tgapi_client.py webhook create --hook-url http://127.0.0.1:8765/hook --events job.done --secret 'en-az-8-karakter' --disabled
-$P tgapi_client.py webhook patch wh_... --disabled
-$P tgapi_client.py webhook test wh_...                 # gerçek POST (opt-in)
-$P tgapi_client.py webhook deliveries wh_... --limit 5
-$P tgapi_client.py events job_1a2b3c4d5e6f --timeout-seconds 60
-$P tgapi_client.py topics --chat -1003930719892 --limit 5
+$P -m clients.tgapi_client health
+$P -m clients.tgapi_client search --q "Regular Show" --limit 3
+$P -m clients.tgapi_client search --q Eileen --chat -1003930719892 --topic 180 --json
+$P -m clients.tgapi_client precheck --path /tmp/olcum.bin --target -1003930719892 --topic 180 --caption "…"
+$P -m clients.tgapi_client upload --path /tmp/olcum.bin --target me --precheck --reply-to 450 --wait
+$P -m clients.tgapi_client send --target me --text "yanıt" --reply-to 450 --wait
+$P -m clients.tgapi_client download --chat me --message-id 444 --dest-dir /tmp/tgapi_indirilenler --wait
+$P -m clients.tgapi_client download --message-link https://t.me/c/3930719892/256 --dest-dir /tmp/tgapi_indirilenler --wait
+$P -m clients.tgapi_client forward --chat me --message-id 480 --target me --wait
+$P -m clients.tgapi_client forward --chat me --message-id 480 --target me --hide-author --drop-media-captions --wait
+$P -m clients.tgapi_client album --file "/tmp/bolum.mp4::🎬 Bölüm 1" --file /tmp/bolum.srt --target me --wait
+$P -m clients.tgapi_client album --file /tmp/a.txt --file "/tmp/b.txt::ikinci" --target me --silent --wait --json
+$P -m clients.tgapi_client jobs --kind download --limit 5
+$P -m clients.tgapi_client jobs --kind forward --limit 5
+$P -m clients.tgapi_client jobs --kind album --limit 5
+$P -m clients.tgapi_client webhook list
+$P -m clients.tgapi_client webhook create --hook-url http://127.0.0.1:8765/hook --events job.done --secret 'en-az-8-karakter' --disabled
+$P -m clients.tgapi_client webhook patch wh_... --disabled
+$P -m clients.tgapi_client webhook test wh_...                 # gerçek POST (opt-in)
+$P -m clients.tgapi_client webhook deliveries wh_... --limit 5
+$P -m clients.tgapi_client events job_1a2b3c4d5e6f --timeout-seconds 60
+$P -m clients.tgapi_client topics --chat -1003930719892 --limit 5
 ```
 
 Çıktı: `--json` zarf; insan modunda `search`/`precheck` özet, `download --wait`
@@ -371,11 +370,11 @@ path/size/sha256/doğrulama, `forward --wait` kaynak/hedef/gönderen/doğrulama,
 `download`/`forward` kaynaksız/çift kaynak, `--drop-media-captions` `--hide-author`'sız,
 `album` `--file`/`--target` eksik, >10 öğe, birden fazla `::` → 2.
 
-Yerel webhook alıcısı + Stremio örneği: `examples/webhook_receiver.py`
+Yerel webhook alıcısı + Stremio örneği: `examples/webhook/webhook_receiver.py`
 (`--self-test` 14 kontrol; `--register --events job.done` uçtan uca; HMAC
 doğrulama; `--fail-first N` ile 3 deneme demosu). curl örnekleri:
-`examples/curl_examples.sh` (güvenli varsayılan; `--download`, `--forward`, `--album`,
-`--sse`, `--webhook`, `--send` opt-in). Python demosu: `examples/python_client_demo.py`
+`examples/curl/curl_examples.sh` (güvenli varsayılan; `--download`, `--forward`, `--album`,
+`--sse`, `--webhook`, `--send` opt-in). Python demosu: `examples/python/python_client_demo.py`
 (salt okunur varsayılan; `--download-small`, `--dry-run-mb`, `--send-small`).
 
 ## AI prompt'u için kısa sistem talimatı
@@ -407,7 +406,7 @@ doğrulama; `--fail-first N` ile 3 deneme demosu). curl örnekleri:
 > (`POST /v1/webhooks`); gelen teslimatta `X-TGAI-Signature`'ı **ham gövde** +
 > secret ile HMAC-SHA256 doğrula, geçersizse 401 dön; `delivery_id` ile
 > idempotent ol; secret'ı loglama. SSE'de `EventSource` başlık gönderemez;
-> `curl -N -H` veya `tgapi_client.py events` kullan.
+> `curl -N -H` veya `python -m clients.tgapi_client events` kullan.
 
 ## Dosyalar (yerel yollar)
 
@@ -418,19 +417,19 @@ doğrulama; `--fail-first N` ile 3 deneme demosu). curl örnekleri:
   tablosu, örnekler, prompt'lar; §8b yeni akışlar)
 - `docs/openapi.json` — OpenAPI 3.1 şeması (24 yol / 27 işlem; sunucudan
   alınmış; `securitySchemes`: `ApiKeyAuth`, `BearerAuth`)
-- `tgapi_client.py` — stdlib Python istemcisi + CLI (`health`, `accounts`,
+- `clients/tgapi_client/` — stdlib Python istemcisi + CLI (`python -m clients.tgapi_client`; `health`, `accounts`,
   `upload [--precheck/--reply-to]`, `send [--reply-to]`, `job`, `wait`, `jobs`,
   `cancel`, `retry`, `chats`, `messages`, `topics`, `search`, `precheck`,
   `download`, `forward`, `album`, `webhook`, `events`; `--json`; çıkış 0/1/2)
-- `mcp_server.py` — MCP stdio JSON-RPC 2.0 sunucusu (14 araç; webhook aracı yok)
-- `examples/curl_examples.sh` — curl örnekleri (güvenli varsayılan; `--download`,
+- `clients/tgapi_mcp/` — MCP stdio JSON-RPC 2.0 sunucusu (`python -m clients.tgapi_mcp`; 14 araç; webhook aracı yok)
+- `examples/curl/curl_examples.sh` — curl örnekleri (güvenli varsayılan; `--download`,
   `--forward`, `--album`, `--sse`, `--webhook`, `--send` opt-in; hata zarfları)
-- `examples/python_client_demo.py` — Python istemci demosu (salt okunur:
+- `examples/python/python_client_demo.py` — Python istemci demosu (salt okunur:
   search/medya/precheck/webhook listesi; `--download-small`, `--dry-run-mb`,
   `--send-small`)
-- `examples/webhook_receiver.py` — yerel webhook alıcısı (HMAC doğrulama,
+- `examples/webhook/webhook_receiver.py` — yerel webhook alıcısı (HMAC doğrulama,
   `--fail-first`, Stremio indeks tetikleme örneği, `--register`, `--self-test`)
-- `examples/mcp_test.py` — MCP stdio duman testi (62 kontrol; 14 araç;
+- `examples/mcp/mcp_test.py` — MCP stdio duman testi (62 kontrol; 14 araç;
   `initialize → tools/list → tg_health → topic/arama/precheck okuma → hata/şema`)
 - `.env.example` — tüm ortam değişkenleri (örnek değerler)
 - `config/accounts.example.json` — örnek hesap yapılandırması

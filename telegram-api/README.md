@@ -38,7 +38,7 @@ insanların kolayca kullanabileceği yerel bir REST/JSON API.** v0.1.0
 [Yanıt (reply)](#yanıt-reply) · [Medya meta verisi](#medya-meta-verisi-durationwidthheight) ·
 [Job yaşam döngüsü](#job-yaşam-döngüsü) ·
 [Hata kodları](#hata-kodları) · [AI kullanımı](#ai-kullanımı) · [MCP](#mcp-kurulumu) ·
-[Python istemcisi](#python-istemcisi-tgapi_clientpy) · [Sınırlar](#sınırlar-v01) ·
+[Python istemcisi](#python-istemcisi-clientstgapi_client) · [Sınırlar](#sınırlar-v01) ·
 [Yol haritası](#yol-haritası-v02) · [Sorun giderme](#sorun-giderme) · [Dosya haritası](#dosya-haritası)
 
 İlgili belgeler: [CONTRACT.md](CONTRACT.md) (tek doğruluk kaynağı) ·
@@ -133,13 +133,14 @@ insanların kolayca kullanabileceği yerel bir REST/JSON API.** v0.1.0
 - **İptal / yeniden deneme:** `cancel` (kuyrukta anında; çalışırken parça
   bitince, mesaj gönderilmez) ve `retry` (failed/canceled → yeni job).
 - **AI dostu:** `/openapi.json` (OpenAPI 3.1.0, güvenlik şemalarıyla), `llms.txt`,
-  `docs/AI_KULLANIM.md`, stdlib Python istemcisi + CLI (`tgapi_client.py`;
-  `search`, `precheck`, `download`, `forward`, `album`, `webhook`, `events` dahil), MCP stdio
-  sunucusu (`mcp_server.py`; **14 araç**).
+  `docs/AI_KULLANIM.md`, stdlib Python istemcisi + CLI (`clients.tgapi_client`;
+  `python -m clients.tgapi_client`, `search`, `precheck`, `download`, `forward`,
+  `album`, `webhook`, `events` dahil), MCP stdio
+  sunucusu (`clients.tgapi_mcp`; `python -m clients.tgapi_mcp`, **14 araç**).
 - **Güvenlik:** yalnızca `127.0.0.1`; API anahtarı (`X-API-Key` / Bearer,
   `compare_digest`); izinli kök dizinleri (`TGAPI_ALLOWED_ROOTS`) + path
   çözümleme; API anahtarı/session sırrı loglanmaz; **silme ucu yoktur**.
-- **Bağımlılıksız istemciler:** `tgapi_client.py` ve `mcp_server.py` yalnızca
+- **Bağımlılıksız istemciler:** `clients.tgapi_client` ve `clients.tgapi_mcp` yalnızca
   Python standart kütüphanesi kullanır (API tarafı: fastapi, uvicorn, telethon,
   cryptg, httpx, pytest).
 
@@ -149,8 +150,9 @@ insanların kolayca kullanabileceği yerel bir REST/JSON API.** v0.1.0
 
 ```
                          ┌───────────────────────────────────────────────┐
-  AI ajanı / MCP istemci │  mcp_server.py  (stdio, JSON-RPC 2.0, stdlib)  │
-  (DSH, Claude, Cursor)  │  tg_health · tg_list_accounts · tg_upload_file │
+  AI ajanı / MCP istemci │  clients.tgapi_mcp  (python -m clients.tgapi_mcp)│
+  (DSH, Claude, Cursor)  │  stdio, JSON-RPC 2.0, stdlib; 14 araç          │
+                         │  tg_health · tg_list_accounts · tg_upload_file │
                          │  tg_send_message · tg_get_job · tg_wait_job    │
                          │  tg_list_chats · tg_get_messages · tg_list_topics │
                          │  tg_search · tg_precheck_upload · tg_download · tg_forward │
@@ -158,25 +160,46 @@ insanların kolayca kullanabileceği yerel bir REST/JSON API.** v0.1.0
                          └───────────────────────┬───────────────────────┘
                                                  │ urllib (HTTP/JSON)
   İnsan / betik          ┌───────────────────────┴───────────────────────┐
-  curl, tgapi_client.py  │  tgapi_client.py  (stdlib urllib + CLI)        │
+  curl, CLI              │  clients.tgapi_client (python -m clients.tgapi_client) │
+                         │  stdlib urllib + CLI                          │
                          └───────────────────────┬───────────────────────┘
                                                  │  http://127.0.0.1:8099
 ┌────────────────────────────────────────────────▼───────────────────────────────────────┐
 │                              FastAPI uygulaması (tek süreç, 1 worker)                   │
-│  tgapi/main.py                                                                          │
-│   ├─ request_id middleware + exception handler'lar  → adil hata zarfı                    │
-│   ├─ auth: X-API-Key / Authorization: Bearer  (health, docs, openapi muaf)              │
-│   ├─ /v1/health  /v1/accounts[/{account}]                                               │
-│   ├─ /v1/uploads  /v1/messages  /v1/albums (POST) ──► job kaydı (idempotency + request_hash) │
-│   ├─ /v1/jobs[/{id}[/wait|/cancel|/retry]]                                              │
-│   ├─ /v1/chats[/{chat}]  /v1/messages (GET, salt okunur; topic filtresi)                │
-│   └─ /v1/chats/{chat}/topics[/{topic_id}] (GET, salt okunur)                            │
+│  tgapi/main.py  ── ince entrypoint (`create_app`, `app`; import yan etkisi yok)         │
+│   └─ tgapi/app/factory.py ── create_app + lifespan (config lazy, DB, worker, dispatcher)│
+│      ├─ tgapi/app/dependencies.py   ── DB/auth/path bağımlılıkları                      │
+│      └─ tgapi/app/error_handlers.py ── adil hata zarfı (+ security/request_ids.py)      │
+│  tgapi/api/router.py                                                                    │
+│   ├─ api/routes/health.py      /v1/health (anahtarsız)                                  │
+│   ├─ api/routes/accounts.py    /v1/accounts[/{account}]                                 │
+│   ├─ api/routes/uploads.py     /v1/uploads[/precheck]                                   │
+│   ├─ api/routes/albums.py      /v1/albums                                               │
+│   ├─ api/routes/jobs.py        /v1/jobs[/{id}[/wait|/cancel|/retry]]                    │
+│   ├─ api/routes/events.py      /v1/jobs/{id}/events (SSE)                               │
+│   ├─ api/routes/chats.py       /v1/chats[/{chat}[/topics[/{topic_id}]]]                 │
+│   ├─ api/routes/messages.py    /v1/messages (GET salt okunur; POST job)                 │
+│   ├─ api/routes/search.py      /v1/search (salt okunur)                                 │
+│   ├─ api/routes/downloads.py   /v1/downloads                                            │
+│   ├─ api/routes/forwards.py    /v1/forward                                              │
+│   ├─ api/routes/webhooks.py    /v1/webhooks*                                            │
+│   └─ api/schemas/*             Pydantic istek/yanıt şemaları                            │
 │                                                                                         │
-│  tgapi/worker.py  ── hesap başına kuyruk (max 1 eşzamanlı iş; fazlası queued)           │
-│  tgapi/db.py      ── SQLite (data/tgapi.sqlite3, tablo: jobs)  kalıcı job durumu        │
-│  tgapi/upload_engine.py ── paralel parça yükleme (os.pread + executor, cryptg, flood)   │
-│  tgapi/telegram_manager.py ── hesap başına tek TelethonClient (lazy, asyncio.Lock)      │
-│  tgapi/paths.py / config.py / auth.py / errors.py / models.py                           │
+│  tgapi/services/*        ── iş kuralları (upload, album, forward, download, message,    │
+│                             chat, search, precheck, webhook, health, account, job)     │
+│  tgapi/workers/worker.py ── hesap başına kuyruk (max 1 eşzamanlı iş; fazlası queued)   │
+│  tgapi/workers/state_machine.py · runners/* · results/*                                 │
+│  tgapi/persistence/database.py ── SQLite (data/tgapi.sqlite3)                           │
+│  tgapi/persistence/repositories/* ── jobs, webhooks, deliveries, upload_hashes          │
+│  tgapi/uploads/engine.py ── paralel parça yükleme (os.pread + executor, cryptg, flood)  │
+│  tgapi/uploads/media.py · sender.py                                                     │
+│  tgapi/telegram/manager.py ── hesap başına tek TelethonClient (lazy, asyncio.Lock)      │
+│  tgapi/telegram/sending.py · reading.py · mapping.py                                    │
+│  tgapi/events/signing.py · payloads.py · dispatcher.py · sse.py                         │
+│  tgapi/config/settings.py · env.py ── ortam/.env yapılandırması                         │
+│  tgapi/security/auth.py · paths.py · request_ids.py                                     │
+│  tgapi/domain/* ── errors, envelopes, constants, filenames, hashing, ids, links,       │
+│                    targets, time, urls                                                  │
 └───────────────────────────────────────────────┬─────────────────────────────────────────┘
                                                 │ MTProto (tek TCP bağlantı; paralel parçalar)
                                                 ▼
@@ -185,10 +208,15 @@ insanların kolayca kullanabileceği yerel bir REST/JSON API.** v0.1.0
 
 - **Tek süreç, tek Telegram oturumu:** `uvicorn --workers 1`. Aynı session
   dosyasını başka bir süreç (başka bir istemci/araç) açmamalıdır.
-- **Job akışı:** API isteği → SQLite'a `queued` job → worker (hesap başına
-  kuyruk) → `upload_engine.parallel_upload` → `send_uploaded` → `done`.
-  Worker her hesap için tek `TelegramClient` kullanır; tüm yazma işlemleri o
-  istemciden geçer.
+- **Import yan etkisi yok / lazy config:** `tgapi.main` yalnızca `create_app`
+  çağırır; dosya sistemi/DB/config yan etkisi import anında oluşmaz.
+  Yapılandırma (`tgapi.config.settings.load_config`) ilk kullanımda/lifespan
+  başında yüklenir (testlerde özel `Config` ile `create_app(config)` verilebilir);
+  `python -m tgapi` ve `run.sh` davranışı aynıdır (uvicorn tek worker).
+- **Job akışı:** API isteği → `services/*` doğrulaması → SQLite'a `queued` job
+  → worker (hesap başına kuyruk) → `workers/runners/*` → `uploads/engine`
+  → `telegram/sending` → `done`. Worker her hesap için tek `TelegramClient`
+  kullanır; tüm yazma işlemleri o istemciden geçer.
 - **Veri dizini (`data/`):** `tgapi.sqlite3` (job'lar, idempotency),
   `server.log`, `server.pid`, `tmp/`. Kalıcı değildir; `data/` git'e girmez.
 
@@ -303,7 +331,7 @@ curl -s http://127.0.0.1:8099/v1/health | jq -r .data.status   # ok
 
 `.env`'de `TGAPI_API_KEY` boş bırakılırsa sunucu sırayla `data/api_key`
 dosyasını kullanır, o da yoksa üretir. Gerçek ortam değişkeni `.env`'i ezer;
-istemciler (`tgapi_client.py`, `mcp_server.py`) da anahtarı ortamdan, yoksa
+istemciler (`clients.tgapi_client`, `clients.tgapi_mcp`) da anahtarı ortamdan, yoksa
 `.env`'den okur — **istemci ile sunucunun aynı anahtarı kullandığından emin
 olun** (aksi halde 401).
 
@@ -346,6 +374,10 @@ bash run.sh
 `run.sh`: `.env`'i yükler (ortamda tanımlı değişkenleri ezmez), `data/`
 dizininini oluşturur ve uvicorn'u **tek worker** ile başlatır
 (`--host $TGAPI_HOST --port $TGAPI_PORT --workers 1 --log-level info --access-log`).
+Alternatif olarak `.venv/bin/python -m tgapi` (`tgapi/__main__.py`) aynı
+yapılandırma/uvicorn ayarlarıyla başlatır; davranış aynıdır (tek worker).
+`tgapi.main` import anında config/DB/ağ yan etkisi oluşturmaz; `load_config()`
+uygulama lifespan'inde çağrılır.
 
 Arka planda çalıştırmak (bu makinedeki düzen):
 
@@ -394,7 +426,7 @@ curl -s http://127.0.0.1:8099/v1/health | jq '{status: .data.status, aes: .data.
 ## Hızlı başlangıç
 
 Tam curl örneği (güvenli + `--send` ile gerçek `me` gönderimi):
-[`examples/curl_examples.sh`](examples/curl_examples.sh).
+[`examples/curl/curl_examples.sh`](examples/curl/curl_examples.sh).
 
 ```bash
 cd /home/claudecodexsever/Projeler/3/telegram-api
@@ -455,26 +487,26 @@ curl -s -H "$AUTH" "$APP/v1/messages?chat=me&limit=5" | jq '.data.items[] | {id,
 ### 6) Python istemcisi ile aynı işler
 
 ```bash
-.venv/bin/python tgapi_client.py health
-.venv/bin/python tgapi_client.py accounts
-.venv/bin/python tgapi_client.py upload --path /tmp/tgapi_dry.bin --dry-run --wait
-.venv/bin/python tgapi_client.py upload --path /tmp/tgapi_kucuk.txt --target me \
+.venv/bin/python -m clients.tgapi_client health
+.venv/bin/python -m clients.tgapi_client accounts
+.venv/bin/python -m clients.tgapi_client upload --path /tmp/tgapi_dry.bin --dry-run --wait
+.venv/bin/python -m clients.tgapi_client upload --path /tmp/tgapi_kucuk.txt --target me \
     --caption "TGAPI istemci testi" --idempotency-key istemci-001 --wait --json
-.venv/bin/python tgapi_client.py send --target me --text "TGAPI istemci mesaji" --wait
-.venv/bin/python tgapi_client.py jobs --limit 5
-.venv/bin/python tgapi_client.py chats --limit 5
-.venv/bin/python tgapi_client.py messages --chat me --limit 5
+.venv/bin/python -m clients.tgapi_client send --target me --text "TGAPI istemci mesaji" --wait
+.venv/bin/python -m clients.tgapi_client jobs --limit 5
+.venv/bin/python -m clients.tgapi_client chats --limit 5
+.venv/bin/python -m clients.tgapi_client messages --chat me --limit 5
 ```
 
 ### 7) Örnek betikler
 
 ```bash
-bash examples/curl_examples.sh                  # güvenli: dry_run + salt okunur + hata örnekleri
-bash examples/curl_examples.sh --send           # + `me` hedefine küçük gerçek dosya ve mesaj
-.venv/bin/python examples/python_client_demo.py
-.venv/bin/python examples/python_client_demo.py --dry-run-mb 32
-.venv/bin/python examples/python_client_demo.py --send-small   # GERÇEK: hedef me
-.venv/bin/python examples/mcp_test.py           # MCP stdio duman testi
+bash examples/curl/curl_examples.sh                  # güvenli: dry_run + salt okunur + hata örnekleri
+bash examples/curl/curl_examples.sh --send           # + `me` hedefine küçük gerçek dosya ve mesaj
+.venv/bin/python examples/python/python_client_demo.py
+.venv/bin/python examples/python/python_client_demo.py --dry-run-mb 32
+.venv/bin/python examples/python/python_client_demo.py --send-small   # GERÇEK: hedef me
+.venv/bin/python examples/mcp/mcp_test.py           # MCP stdio duman testi
 ```
 
 > **Test kuralı:** yalnızca `test` hesabı; gerçek gönderim yalnızca `me`
@@ -763,22 +795,22 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/chats/me/topics"
 curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/chats/-1003930719892/topics/999999"
 ```
 
-### CLI (`tgapi_client.py`)
+### CLI (`python -m clients.tgapi_client`)
 
 ```bash
 # İnsan çıktısı: tablo (ID, BAŞLIK, TOP_MSG, OKUNMAMIŞ, DURUM: kapalı/sabit/gizli)
-.venv/bin/python tgapi_client.py topics --chat -1003930719892 --limit 3
+.venv/bin/python -m clients.tgapi_client topics --chat -1003930719892 --limit 3
 # Tek konu detayı
-.venv/bin/python tgapi_client.py topics --chat -1003930719892 --topic-id 180
+.venv/bin/python -m clients.tgapi_client topics --chat -1003930719892 --topic-id 180
 # Başlıkta arama + tek satır JSON zarf (stdout temiz; betik/ajan için)
-.venv/bin/python tgapi_client.py topics --chat -1003930719892 --q "Sezon 07" --json
+.venv/bin/python -m clients.tgapi_client topics --chat -1003930719892 --q "Sezon 07" --json
 # Adventure Time tüm konular (limit 100)
-.venv/bin/python tgapi_client.py topics --chat -1004499591562 --limit 100 --json
+.venv/bin/python -m clients.tgapi_client topics --chat -1004499591562 --limit 100 --json
 # O konunun mesajları
-.venv/bin/python tgapi_client.py messages --chat -1003930719892 --topic 154 --limit 3
+.venv/bin/python -m clients.tgapi_client messages --chat -1003930719892 --topic 154 --limit 3
 # Hatalar: me → NOT_A_FORUM (çıkış 1); 999999 → TOPIC_NOT_FOUND (çıkış 1)
-.venv/bin/python tgapi_client.py topics --chat me
-.venv/bin/python tgapi_client.py topics --chat -1003930719892 --topic-id 999999 --json
+.venv/bin/python -m clients.tgapi_client topics --chat me
+.venv/bin/python -m clients.tgapi_client topics --chat -1003930719892 --topic-id 999999 --json
 ```
 
 - `topics --json` (ve `--topic-id` ile) diğer komutlarla aynı zarfı yazar:
@@ -787,7 +819,7 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/chats/-1003930719892/topics/999999
 - `--json` yokken `topics` okunaklı tablo/detay yazar; `--topic-id` tek konu
   detayı. Çıkış kodları: 0 başarılı, 1 API/ağ hatası, 2 kullanım hatası.
 
-### MCP (`mcp_server.py`)
+### MCP (`python -m clients.tgapi_mcp`)
 
 | Araç | Örnek girdi | Dönen `data` |
 |---|---|---|
@@ -811,9 +843,9 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/chats/-1003930719892/topics/999999
   (Adventure Time); `-1004394009245` forum değil (`NOT_A_FORUM` örneği).
 - Gruplara mesaj **GÖNDERİLMEZ**; `me` forum değildir; `a` hesabı kullanılmaz;
   silme yoktur.
-- Doğrulama: `.venv/bin/python examples/mcp_test.py` (**62 kontrol**; 14 araç +
+- Doğrulama: `.venv/bin/python examples/mcp/mcp_test.py` (**62 kontrol**; 14 araç +
   topic/arama/precheck okuma + `NOT_A_FORUM`/`VALIDATION_ERROR` hata yolları)
-  ve `examples/curl_examples.sh` (salt okunur topic/arama/precheck bölümleri).
+  ve `examples/curl/curl_examples.sh` (salt okunur topic/arama/precheck bölümleri).
 
 ---
 
@@ -878,11 +910,11 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/search?q=TGAPI&chat=me&limit=3" | 
 
 ```bash
 # CLI — insan çıktısı (sohbet + mesaj özeti) veya --json zarf
-.venv/bin/python tgapi_client.py search --q "Regular Show" --limit 3
-.venv/bin/python tgapi_client.py search --q Eileen --chat -1003930719892 --topic 180 --json
-.venv/bin/python tgapi_client.py search --q "Regular Show" --chat -1003930719892 --limit 5 --offset-id 256
+.venv/bin/python -m clients.tgapi_client search --q "Regular Show" --limit 3
+.venv/bin/python -m clients.tgapi_client search --q Eileen --chat -1003930719892 --topic 180 --json
+.venv/bin/python -m clients.tgapi_client search --q "Regular Show" --chat -1003930719892 --limit 5 --offset-id 256
 # Hatalar: boş q / topic'siz chat → çıkış 2 (kullanım); API 422/400 → çıkış 1
-.venv/bin/python tgapi_client.py search --q ""
+.venv/bin/python -m clients.tgapi_client search --q ""
 ```
 
 ```jsonc
@@ -1003,14 +1035,14 @@ curl -s -X POST "$B/v1/uploads/precheck" -H "X-API-Key: $TGAPI_API_KEY" \
 
 ```bash
 # CLI — okunaklı eşleşme raporu veya --json zarf
-.venv/bin/python tgapi_client.py precheck \
+.venv/bin/python -m clients.tgapi_client precheck \
   --path /tmp/tgapi_precheck_ornek.bin --target -1003930719892 --topic 180 \
   --caption "🎬 Regular Show - S07E14: The Eileen Plan
 🇹🇷 Türkçe Dublaj | 1080p/720p"
 # yanlış caption → exists=false; me + olmayan caption → false
-.venv/bin/python tgapi_client.py precheck --path /tmp/tgapi_precheck_ornek.bin --target me --caption "olmayan"
+.venv/bin/python -m clients.tgapi_client precheck --path /tmp/tgapi_precheck_ornek.bin --target me --caption "olmayan"
 # upload: precheck + reply birlikte (eşleşmede 409 → çıkış 1, hata zarfı)
-.venv/bin/python tgapi_client.py upload --path /tmp/kucuk.bin --target me --precheck --wait
+.venv/bin/python -m clients.tgapi_client upload --path /tmp/kucuk.bin --target me --precheck --wait
 ```
 
 ```jsonc
@@ -1117,19 +1149,19 @@ curl -s -X POST "$B/v1/downloads" -H "X-API-Key: $TGAPI_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"message_link":"https://t.me/c/3930719892/256","dest_dir":"/tmp/tgapi_indirilenler"}'
 # Hatalar: geçersiz link → 400 LINK_INVALID; kaynak yok → 422; izin dışı dizin → 403/400
-grep -n '9h\|10q\|10r\|10s' examples/curl_examples.sh   # curl_examples.sh --download / hata örnekleri
+grep -n '9h\|10q\|10r\|10s' examples/curl/curl_examples.sh   # curl_examples.sh --download / hata örnekleri
 ```
 
 ```bash
 # CLI — job oluştur + bekle; insan çıktısı path/size/sha256/doğrulama yazar
-.venv/bin/python tgapi_client.py download --chat me --message-id 444 \
+.venv/bin/python -m clients.tgapi_client download --chat me --message-id 444 \
   --dest-dir /tmp/tgapi_indirilenler --wait
-.venv/bin/python tgapi_client.py download --message-link https://t.me/c/3930719892/256 \
+.venv/bin/python -m clients.tgapi_client download --message-link https://t.me/c/3930719892/256 \
   --dest-dir /tmp/tgapi_indirilenler --wait --json
 # kaynak yok / ikisi birlikte → çıkış 2; API hatası → çıkış 1; job failed → çıkış 1
-.venv/bin/python tgapi_client.py download --dest-dir /tmp/tgapi_indirilenler
+.venv/bin/python -m clients.tgapi_client download --dest-dir /tmp/tgapi_indirilenler
 # durum/izleme: jobs --kind download, wait JOB_ID, cancel JOB_ID, retry JOB_ID
-.venv/bin/python tgapi_client.py jobs --kind download --limit 5
+.venv/bin/python -m clients.tgapi_client jobs --kind download --limit 5
 ```
 
 ```jsonc
@@ -1254,14 +1286,14 @@ curl -s -X POST "$B/v1/forward" -H "X-API-Key: $TGAPI_API_KEY" \
 
 ```bash
 # CLI — job oluştur + bekle; insan çıktısı kaynak/hedef/doğrulama yazar
-.venv/bin/python tgapi_client.py forward --chat me --message-id 480 --target me --wait
-.venv/bin/python tgapi_client.py forward --chat me --message-id 480 --target me \
+.venv/bin/python -m clients.tgapi_client forward --chat me --message-id 480 --target me --wait
+.venv/bin/python -m clients.tgapi_client forward --chat me --message-id 480 --target me \
   --hide-author --drop-media-captions --wait --json
 # kaynak yok/çift veya --drop-media-captions --hide-author'sız → çıkış 2;
 # API hatası → çıkış 1; job failed (FORWARD_NOT_ALLOWED/FORWARD_FAILED) → çıkış 1
-.venv/bin/python tgapi_client.py forward --target me --chat me
+.venv/bin/python -m clients.tgapi_client forward --target me --chat me
 # durum/izleme: jobs --kind forward, wait JOB_ID, cancel JOB_ID, retry JOB_ID
-.venv/bin/python tgapi_client.py jobs --kind forward --limit 5
+.venv/bin/python -m clients.tgapi_client jobs --kind forward --limit 5
 ```
 
 ```jsonc
@@ -1489,7 +1521,7 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/jobs/JOB_ID/wait?timeout_seconds=1
 
 ```bash
 # CLI — --file tekrarlıdır; her değer 'yol' veya 'yol::caption' (caption'da '::' yok)
-.venv/bin/python tgapi_client.py album \
+.venv/bin/python -m clients.tgapi_client album \
   --file "/tmp/bolum.mp4::🎬 Bölüm 1" --file /tmp/bolum.srt --target me --wait
 # seçenekler: --topic N, --reply-to MSG_ID, --silent, --part-size-kb 128|256|512,
 # --concurrency 1-32, --account HESAP, --idempotency-key K, --wait, --wait-timeout 1800, --json
@@ -1498,7 +1530,7 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/jobs/JOB_ID/wait?timeout_seconds=1
 # insan çıktısı: chat, count, message_ids, grouped_id, koşular (groups), öğe tablosu
 # (dosya/message_id/boyut/tür/sha256), doğrulama; karışık sınıfta grouped=false normaldir
 # izleme: jobs --kind album, wait JOB_ID, cancel JOB_ID, retry JOB_ID
-.venv/bin/python tgapi_client.py jobs --kind album --limit 5
+.venv/bin/python -m clients.tgapi_client jobs --kind album --limit 5
 ```
 
 ```jsonc
@@ -1527,7 +1559,7 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" "$B/v1/jobs/JOB_ID/wait?timeout_seconds=1
 Job'lar terminal duruma geçtiğinde (`done`, `failed`, `canceled`; **dry-run
 dahil**, `kind=upload|send_message|download|forward|album`) olay üretilir. İki tüketim yolu
 vardır: **webhook** (push; REST uçları) ve **SSE** (pull/akış). Webhook'lar
-için **MCP aracı yoktur** (REST/curl/Python); SSE için `tgapi_client.py events`
+için **MCP aracı yoktur** (REST/curl/Python); SSE için `python -m clients.tgapi_client events`
 ve `curl -N` kullanılabilir.
 
 ### Webhook uçları (REST; DELETE yok)
@@ -1598,13 +1630,13 @@ curl -s -X POST "$B/v1/webhooks/wh_.../test" -H "X-API-Key: $TGAPI_API_KEY" | py
 
 ```bash
 # CLI — webhook REST komutları (MCP aracı yok)
-.venv/bin/python tgapi_client.py webhook list
-.venv/bin/python tgapi_client.py webhook create --hook-url http://127.0.0.1:8765/hook \
+.venv/bin/python -m clients.tgapi_client webhook list
+.venv/bin/python -m clients.tgapi_client webhook create --hook-url http://127.0.0.1:8765/hook \
   --events job.done --events job.failed --secret 'en-az-8-karakterlik-sir' --disabled
-.venv/bin/python tgapi_client.py webhook get wh_...
-.venv/bin/python tgapi_client.py webhook patch wh_... --events job.done --disabled
-.venv/bin/python tgapi_client.py webhook test wh_...          # gerçek POST (opt-in)
-.venv/bin/python tgapi_client.py webhook deliveries wh_... --limit 5
+.venv/bin/python -m clients.tgapi_client webhook get wh_...
+.venv/bin/python -m clients.tgapi_client webhook patch wh_... --events job.done --disabled
+.venv/bin/python -m clients.tgapi_client webhook test wh_...          # gerçek POST (opt-in)
+.venv/bin/python -m clients.tgapi_client webhook deliveries wh_... --limit 5
 # Not: genel `--url` API taban adresidir; webhook hedefi `--hook-url` ile verilir.
 ```
 
@@ -1615,7 +1647,7 @@ Amaç: bir bölüm `me`'ye veya bir gruba yüklendiğinde (veya indirildiğinde)
 
 1. Yerel alıcıyı başlatın (bu depodaki örnek; HMAC doğrular, `job.done` +
    `kind=upload|download` için Stremio tetikleme satırlarını basar):
-   `.venv/bin/python examples/webhook_receiver.py --register --events job.done --timeout 120`
+   `.venv/bin/python examples/webhook/webhook_receiver.py --register --events job.done --timeout 120`
    (`--register` webhook'u oluşturur, URL `http://127.0.0.1:8765/hook`, secret
    üretir; çıkışta `PATCH enabled:false` yapar — silme yok).
 2. Bir upload job'ı tamamlanınca (gerçek kullanıcı akışı; testte dry-run da
@@ -1683,7 +1715,7 @@ if payload.get("event") == "job.done" and payload["job"].get("kind") in ("upload
 
 - **Auth zorunlu** (`X-API-Key` / Bearer). Tarayıcı `EventSource` API'si özel
   başlık gönderemez; bu nedenle `curl -N -H`, `fetch` (stream) veya
-  `tgapi_client.py events` kullanın (EventSource ile doğrudan kullanılamaz;
+  `python -m clients.tgapi_client events` kullanın (EventSource ile doğrudan kullanılamaz;
   API anahtarını query'ye koymayın).
 - Query: `timeout_seconds` 1..300 (vars. 120). Job yoksa stream başlamadan
   **404 JSON zarfı** döner; anahtarsız **401**.
@@ -1698,7 +1730,7 @@ if payload.get("event") == "job.done" and payload["job"].get("kind") in ("upload
 
 ```bash
 # curl -N — dry-run job başlat, sonra SSE akışını canlı izle (mesaj GÖNDERİLMEZ)
-.venv/bin/python tgapi_client.py upload --path /tmp/tgapi_dry32.bin --dry-run --json   # job id
+.venv/bin/python -m clients.tgapi_client upload --path /tmp/tgapi_dry32.bin --dry-run --json   # job id
 curl -N -s -H "X-API-Key: $TGAPI_API_KEY" -H 'Accept: text/event-stream' \
   "$B/v1/jobs/JOB_ID/events?timeout_seconds=60"
 # örnek akış:
@@ -1714,8 +1746,8 @@ curl -N -s -H "X-API-Key: $TGAPI_API_KEY" -H 'Accept: text/event-stream' \
 
 ```bash
 # CLI — SSE akışını ham satırlar halinde yazar (curl -N gibi); çıkış 0 yalnız end=done
-.venv/bin/python tgapi_client.py events job_1a2b3c4d5e6f --timeout-seconds 60
-# opt-in curl örneği (dry-run job + curl -N): bash examples/curl_examples.sh --sse
+.venv/bin/python -m clients.tgapi_client events job_1a2b3c4d5e6f --timeout-seconds 60
+# opt-in curl örneği (dry-run job + curl -N): bash examples/curl/curl_examples.sh --sse
 ```
 
 ---
@@ -1758,8 +1790,8 @@ curl -s -X POST "$B/v1/uploads" -H "X-API-Key: $TGAPI_API_KEY" \
 
 ```bash
 # CLI
-.venv/bin/python tgapi_client.py send --target me --text "TGAPI yanıt testi" --reply-to 450 --wait
-.venv/bin/python tgapi_client.py upload --path /tmp/kucuk.txt --target me --caption "yanıtlı dosya" \
+.venv/bin/python -m clients.tgapi_client send --target me --text "TGAPI yanıt testi" --reply-to 450 --wait
+.venv/bin/python -m clients.tgapi_client upload --path /tmp/kucuk.txt --target me --caption "yanıtlı dosya" \
   --reply-to 450 --precheck --wait
 # Not: --reply-to verildiğinde --target zorunludur (yoksa çıkış 2).
 ```
@@ -1820,8 +1852,8 @@ curl -s -H "X-API-Key: $TGAPI_API_KEY" \
 
 ```bash
 # CLI — messages/search çıktısında document alanları görünür
-.venv/bin/python tgapi_client.py messages --chat -1003930719892 --topic 180 --limit 1 --json
-.venv/bin/python tgapi_client.py search --q Eileen --chat -1003930719892 --topic 180 --json
+.venv/bin/python -m clients.tgapi_client messages --chat -1003930719892 --topic 180 --limit 1 --json
+.venv/bin/python -m clients.tgapi_client search --q Eileen --chat -1003930719892 --topic 180 --json
 # MCP: tg_get_messages / tg_search → data.items[].media.document.duration/width/height
 ```
 
@@ -1876,7 +1908,7 @@ POST ───► │ queued  │ ─────────────► │
 - **Retry:** kaynak job'ın `request`'ini kullanır; yeni job `kind`/`account`/
   `request` aynıdır; `idempotency_key` verilmezse `retry:<kaynak_job_id>` olur.
 - **Bekleme:** `GET /v1/jobs/{id}/wait?timeout_seconds=N` (0..600). `timed_out:true`
-  hata değildir; `job.status` geçici olabilir. `tgapi_client.py wait <id>` tek
+  hata değildir; `job.status` geçici olabilir. `python -m clients.tgapi_client wait <id>` tek
   çağrı yapar; `upload --wait` / `send --wait` terminal olana kadar döngüde
   bekler (her çağrı en çok 60 sn; toplam `--wait-timeout`, vars. 1800/300 sn).
 - **Flood/retry:** `FloodWaitError`/`FloodPremiumWaitError` → `seconds <=
@@ -1956,9 +1988,9 @@ webhook silme ucu yoktur (DELETE → 405).
 - **[docs/openapi.json](docs/openapi.json)** — OpenAPI 3.1.0; LLM'ler veya
   kod üreticileri doğrudan okuyabilir (güvenlik şemaları: `ApiKeyAuth`,
   `BearerAuth`).
-- **[mcp_server.py](mcp_server.py)** — AI istemcilerinin araç olarak
+- **[clients/tgapi_mcp/](clients/tgapi_mcp/)** — AI istemcilerinin araç olarak
   kullanabileceği MCP stdio sunucusu (aşağıda).
-- **[tgapi_client.py](tgapi_client.py)** — AI ajanlarının alt süreç olarak
+- **[clients/tgapi_client/](clients/tgapi_client/)** — AI ajanlarının alt süreç olarak
   çağırabileceği CLI (`--json` ile makine okunur çıktı, çıkış kodları 0/1/2).
 
 **Altın kurallar (özet):** silme yok; testte yalnızca `test` hesabı; gerçek
@@ -1972,9 +2004,9 @@ sızdırma. Tam liste: [AI_KULLANIM.md §2](docs/AI_KULLANIM.md#2-altın-kuralla
 
 ## MCP kurulumu
 
-`mcp_server.py`, **MCP (Model Context Protocol) stdio** sunucusudur: JSON-RPC
+`clients.tgapi_mcp` (`python -m clients.tgapi_mcp`), **MCP (Model Context Protocol) stdio** sunucusudur: JSON-RPC
 2.0, satır başına JSON (MCP standardı; `Content-Length` çerçeveleme de kabul
-edilir). Yalnızca Python standart kütüphanesi + yerel `tgapi_client.py` kullanır.
+edilir). Yalnızca Python standart kütüphanesi + yerel `clients.tgapi_client` kullanır.
 stdout'a **yalnızca JSON-RPC** yazar; loglar stderr'e gider.
 
 ### Elle çalıştırma / hızlı kontrol
@@ -1983,22 +2015,22 @@ stdout'a **yalnızca JSON-RPC** yazar; loglar stderr'e gider.
 cd /home/claudecodexsever/Projeler/3/telegram-api
 
 # ping → {"jsonrpc":"2.0","id":1,"result":{}}
-echo '{"jsonrpc":"2.0","id":1,"method":"ping"}' | .venv/bin/python mcp_server.py
+echo '{"jsonrpc":"2.0","id":1,"method":"ping"}' | .venv/bin/python -m clients.tgapi_mcp
 
 # Duman testi: initialize → notifications/initialized → ping → tools/list →
 # tg_health → hata yolları → varsayılan protocolVersion
-.venv/bin/python examples/mcp_test.py
+.venv/bin/python examples/mcp/mcp_test.py
 ```
 
-MCP istemcisi süreci kendisi başlatır; `python3 mcp_server.py` komutu (stdio)
-yeterlidir. API anahtarı ve URL ortamdan, yoksa `telegram-api/.env`'den okunur;
+MCP istemcisi süreci kendisi başlatır; `telegram-api/` dizininde
+`python3 -m clients.tgapi_mcp` komutu (stdio) yeterlidir. API anahtarı ve URL ortamdan, yoksa `telegram-api/.env`'den okunur;
 ek ortam değişkeni vermek zorunlu değildir:
 
 ```bash
 # İsteğe bağlı: farklı sunucu/anahtar ile
 TGAPI_URL=http://127.0.0.1:8099 TGAPI_API_KEY="$(grep '^TGAPI_API_KEY=' .env | cut -d= -f2-)" \
-  .venv/bin/python mcp_server.py
-# veya: .venv/bin/python mcp_server.py --url http://127.0.0.1:8099
+  .venv/bin/python -m clients.tgapi_mcp
+# veya: .venv/bin/python -m clients.tgapi_mcp --url http://127.0.0.1:8099
 ```
 
 ### Desteklenen MCP metotları
@@ -2056,7 +2088,7 @@ doğrulaması: `items` yok/boş/>10, öğede `file_path` yok/boş, `target` boş
 `isError:true` + `VALIDATION_ERROR` (HTTP'ye gitmez); `wait_seconds>0` iken job
 `failed` olsa bile `isError:false` döner.
 **Webhook'lar için MCP aracı yoktur** (REST: `webhook` CLI/curl/Python);
-SSE için `tgapi_client.py events` / `curl -N` kullanılır. Topic ayrıntıları:
+SSE için `python -m clients.tgapi_client events` / `curl -N` kullanılır. Topic ayrıntıları:
 [Forum konuları (topics)](#forum-konuları-topics); yeni akışlar:
 [Arama](#arama-search), [Mükerrer ön kontrol](#mükerrer-ön-kontrol-precheck),
 [İndirme](#indirme-downloads), [İletme](#iletme-forward), [Albüm](#albüm-albums),
@@ -2078,13 +2110,15 @@ verisindeki `status`/`error` alanlarına bakın. `timed_out:true` da hata değil
   "mcpServers": {
     "tg-ai-panel": {
       "command": "/home/claudecodexsever/Projeler/3/telegram-api/.venv/bin/python",
-      "args": ["/home/claudecodexsever/Projeler/3/telegram-api/mcp_server.py"]
+      "args": ["-m", "clients.tgapi_mcp"],
+      "env": {"PYTHONPATH": "/home/claudecodexsever/Projeler/3/telegram-api"},
+      "cwd": "/home/claudecodexsever/Projeler/3/telegram-api"
     }
   }
 }
 ```
 
-`TGAPI_API_KEY` yazmak zorunlu değildir: `mcp_server.py` proje dizinindeki
+`TGAPI_API_KEY` yazmak zorunlu değildir: `clients.tgapi_mcp` proje dizinindeki
 `.env`'i kendisi okur. Farklı bir sunucu/anahtar için `"env"` bloğu ekleyin:
 
 ```json
@@ -2100,7 +2134,9 @@ verisindeki `status`/`error` alanlarına bakın. `timed_out:true` da hata değil
   "mcpServers": {
     "tg-ai-panel": {
       "command": "/home/claudecodexsever/Projeler/3/telegram-api/.venv/bin/python",
-      "args": ["/home/claudecodexsever/Projeler/3/telegram-api/mcp_server.py"]
+      "args": ["-m", "clients.tgapi_mcp"],
+      "env": {"PYTHONPATH": "/home/claudecodexsever/Projeler/3/telegram-api"},
+      "cwd": "/home/claudecodexsever/Projeler/3/telegram-api"
     }
   }
 }
@@ -2111,15 +2147,15 @@ verisindeki `status`/`error` alanlarına bakın. `timed_out:true` da hata değil
 Herhangi bir MCP stdio istemcisi için tek gereken: **komut** olarak
 `/home/claudecodexsever/Projeler/3/telegram-api/.venv/bin/python` (veya sistem
 `python3`), **argüman** olarak
-`/home/claudecodexsever/Projeler/3/telegram-api/mcp_server.py`; `cwd` proje
-dizini olabilir (zorunlu değil), ortamda `TGAPI_URL`/`TGAPI_API_KEY` opsiyonel
+`-m clients.tgapi_mcp`; `cwd` olarak
+`/home/claudecodexsever/Projeler/3/telegram-api` (modül çözümü için), ortamda `TGAPI_URL`/`TGAPI_API_KEY` opsiyonel
 (yoksa `.env`). DSH'de MCP sunucu tanımı, kullandığınız DSH sürümünün
 profil/oturum MCP ayarlarına aynı stdio komutu olarak eklenir (arayüzde MCP
 ekleme alanı sürüme göre değişebilir; stdio komutu yukarıdakiyle aynıdır).
 MCP'yi desteklemeyen bir istemci için alternatifler: REST (`/openapi.json`),
-CLI (`tgapi_client.py --json`) veya `llms.txt`.
+CLI (`python -m clients.tgapi_client --json`) veya `llms.txt`.
 
-**Test:** `TGAPI_MCP_TEST_VERBOSE=1 .venv/bin/python examples/mcp_test.py`
+**Test:** `TGAPI_MCP_TEST_VERBOSE=1 .venv/bin/python examples/mcp/mcp_test.py`
 (**62 kontrol**: initialize/protocolVersion yankısı, bildirime yanıt olmaması,
 ping, tools/list **14 araç** şeması (`tg_search`, `tg_precheck_upload`,
 `tg_download`, `tg_forward`, `tg_send_album`, `precheck`/`reply_to_message_id` dahil), tg_health, salt okunur
@@ -2138,7 +2174,7 @@ için `.env`'deki API anahtarı kullanılır; sunucu ayakta olmalıdır. Test
 
 ---
 
-## Python istemcisi (`tgapi_client.py`)
+## Python istemcisi (`clients.tgapi_client`)
 
 Stdlib `urllib.request` tabanlı, bağımlılıksız istemci + CLI. Hem kütüphane
 (`TGAPIClient`, `wait_for_job`, `ApiError`) hem komut satırı aracıdır.
@@ -2148,8 +2184,8 @@ Stdlib `urllib.request` tabanlı, bağımlılıksız istemci + CLI. Hem kütüph
 verilebilir. `/v1/health` anahtarsız çalışır.
 
 ```bash
-.venv/bin/python tgapi_client.py --help
-.venv/bin/python tgapi_client.py <komut> --help
+.venv/bin/python -m clients.tgapi_client --help
+.venv/bin/python -m clients.tgapi_client <komut> --help
 ```
 
 | Komut | Ne yapar |
@@ -2214,45 +2250,45 @@ verilebilir. `/v1/health` anahtarsız çalışır.
 
 ```bash
 # Güvenli dry-run + bekle (JSON zarf)
-.venv/bin/python tgapi_client.py upload --path /tmp/tgapi_dry.bin --dry-run --wait --json
+.venv/bin/python -m clients.tgapi_client upload --path /tmp/tgapi_dry.bin --dry-run --wait --json
 
 # Gerçek: `me` hedefine küçük dosya; idempotency + otomatik bekleme
-.venv/bin/python tgapi_client.py upload --path /tmp/tgapi_kucuk.txt --target me \
+.venv/bin/python -m clients.tgapi_client upload --path /tmp/tgapi_kucuk.txt --target me \
   --caption "TGAPI istemci testi" --idempotency-key istemci-001 --wait --json
 
 # Metin mesajı `me` hedefine
-.venv/bin/python tgapi_client.py send --target me --text "TGAPI test mesajı" --wait --json
+.venv/bin/python -m clients.tgapi_client send --target me --text "TGAPI test mesajı" --wait --json
 
 # Job bekleme (tek çağrı) ve durum
-.venv/bin/python tgapi_client.py wait job_1a2b3c4d5e6f --timeout 60
-.venv/bin/python tgapi_client.py job job_1a2b3c4d5e6f --json
+.venv/bin/python -m clients.tgapi_client wait job_1a2b3c4d5e6f --timeout 60
+.venv/bin/python -m clients.tgapi_client job job_1a2b3c4d5e6f --json
 
 # Hata durumunda: stderr'de güzel zarf, çıkış 1
-.venv/bin/python tgapi_client.py upload --path /etc/passwd --dry-run
+.venv/bin/python -m clients.tgapi_client upload --path /etc/passwd --dry-run
 
 # Forum konuları (salt okunur): tablo, tek konu, arama, JSON zarf, konu mesajları
-.venv/bin/python tgapi_client.py topics --chat -1003930719892 --limit 3
-.venv/bin/python tgapi_client.py topics --chat -1003930719892 --topic-id 180
-.venv/bin/python tgapi_client.py topics --chat -1003930719892 --q "Sezon 07" --json
-.venv/bin/python tgapi_client.py messages --chat -1003930719892 --topic 154 --limit 3
+.venv/bin/python -m clients.tgapi_client topics --chat -1003930719892 --limit 3
+.venv/bin/python -m clients.tgapi_client topics --chat -1003930719892 --topic-id 180
+.venv/bin/python -m clients.tgapi_client topics --chat -1003930719892 --q "Sezon 07" --json
+.venv/bin/python -m clients.tgapi_client messages --chat -1003930719892 --topic 154 --limit 3
 
 # Topic hataları: me → NOT_A_FORUM; olmayan konu → TOPIC_NOT_FOUND (çıkış 1)
-.venv/bin/python tgapi_client.py topics --chat me --json
-.venv/bin/python tgapi_client.py topics --chat -1003930719892 --topic-id 999999
+.venv/bin/python -m clients.tgapi_client topics --chat me --json
+.venv/bin/python -m clients.tgapi_client topics --chat -1003930719892 --topic-id 999999
 
 # Yeni komutlar: arama, precheck, indirme, webhook, SSE (ayrıntı: ilgili bölümler)
-.venv/bin/python tgapi_client.py search --q "Regular Show" --limit 3
-.venv/bin/python tgapi_client.py search --q Eileen --chat -1003930719892 --topic 180 --json
-.venv/bin/python tgapi_client.py precheck --path /tmp/kucuk.bin --target me --caption "olmayan"
-.venv/bin/python tgapi_client.py send --target me --text "yanıt" --reply-to 450 --wait
-.venv/bin/python tgapi_client.py download --chat me --message-id 444 --dest-dir /tmp/tgapi_indirilenler --wait
-.venv/bin/python tgapi_client.py forward --chat me --message-id 480 --target me --wait
-.venv/bin/python tgapi_client.py album --file "/tmp/bolum.mp4::🎬 Bölüm 1" --file /tmp/bolum.srt --target me --wait
-.venv/bin/python tgapi_client.py album --file /tmp/a.txt --file "/tmp/b.txt::ikinci" --target me --silent --wait --json
-.venv/bin/python tgapi_client.py jobs --kind album --limit 5
-.venv/bin/python tgapi_client.py webhook list
-.venv/bin/python tgapi_client.py webhook patch wh_... --disabled
-.venv/bin/python tgapi_client.py events job_1a2b3c4d5e6f --timeout-seconds 60
+.venv/bin/python -m clients.tgapi_client search --q "Regular Show" --limit 3
+.venv/bin/python -m clients.tgapi_client search --q Eileen --chat -1003930719892 --topic 180 --json
+.venv/bin/python -m clients.tgapi_client precheck --path /tmp/kucuk.bin --target me --caption "olmayan"
+.venv/bin/python -m clients.tgapi_client send --target me --text "yanıt" --reply-to 450 --wait
+.venv/bin/python -m clients.tgapi_client download --chat me --message-id 444 --dest-dir /tmp/tgapi_indirilenler --wait
+.venv/bin/python -m clients.tgapi_client forward --chat me --message-id 480 --target me --wait
+.venv/bin/python -m clients.tgapi_client album --file "/tmp/bolum.mp4::🎬 Bölüm 1" --file /tmp/bolum.srt --target me --wait
+.venv/bin/python -m clients.tgapi_client album --file /tmp/a.txt --file "/tmp/b.txt::ikinci" --target me --silent --wait --json
+.venv/bin/python -m clients.tgapi_client jobs --kind album --limit 5
+.venv/bin/python -m clients.tgapi_client webhook list
+.venv/bin/python -m clients.tgapi_client webhook patch wh_... --disabled
+.venv/bin/python -m clients.tgapi_client events job_1a2b3c4d5e6f --timeout-seconds 60
 ```
 
 **Kütüphane metotları (yeni):** `client.search(q, chat=..., topic=..., limit=..., offset_id=..., account=...)`,
@@ -2269,7 +2305,7 @@ tüketilebilir). Ham akış örneği: `for line in client.job_events(job_id): pr
 ```python
 import sys
 sys.path.insert(0, "/home/claudecodexsever/Projeler/3/telegram-api")
-from tgapi_client import TGAPIClient, wait_for_job, ApiError
+from clients.tgapi_client import TGAPIClient, wait_for_job, ApiError
 
 client = TGAPIClient()                      # TGAPI_URL + TGAPI_API_KEY (env/.env)
 print(client.health()["status"])            # "ok"
@@ -2306,11 +2342,11 @@ print(client.webhooks()["count"])
 ```
 
 `client.last_request_id` son çağrının `request_id`'sini tutar. Tam örnek:
-[`examples/python_client_demo.py`](examples/python_client_demo.py) (varsayılan
+[`examples/python/python_client_demo.py`](examples/python/python_client_demo.py) (varsayılan
 salt okunur: search, medya bilgisi, precheck, webhook listesi dahil;
 `--dry-run-mb 32` hız testi; `--download-small` me'deki mevcut küçük dosyayı
 indirir; `--send-small` gerçek `me` gönderimi). Webhook alıcısı örneği:
-[`examples/webhook_receiver.py`](examples/webhook_receiver.py)
+[`examples/webhook/webhook_receiver.py`](examples/webhook/webhook_receiver.py)
 (`--self-test` 14 kontrol; `--register` ile uçtan uca).
 
 ---
@@ -2322,7 +2358,7 @@ indirir; `--send-small` gerçek `me` gönderimi). Webhook alıcısı örneği:
   Gönderilen test mesajları Kaydedilenler'de kalır; indirilen/üretilen geçici
   `/tmp` dosyaları yalnız yerel diskten silinir (Telegram'dan silme yok).
 - **Web arayüzü (panel) yoktur / kapsam dışıdır.** Kullanım REST/OpenAPI, CLI
-  (`tgapi_client.py`) ve MCP (`mcp_server.py`) üzerindendir; tarayıcıdan dosya
+  (`clients.tgapi_client`) ve MCP (`clients.tgapi_mcp`) üzerindendir; tarayıcıdan dosya
   yükleme yoktur, dosyalar sunucudaki yerel yoldan verilir.
 - **Yalnızca yerel dosya yolu:** `POST /v1/uploads` `file_path` (ve `thumbnail`)
   ve `POST /v1/uploads/precheck` `file_path`, `POST /v1/downloads` `dest_dir`
@@ -2403,7 +2439,7 @@ indirir; `--send-small` gerçek `me` gönderimi). Webhook alıcısı örneği:
   URL kullanıcı tarafından verilir (dış ağa çıkabilir); `a` hesabıyla test
   edilmedi; test alıcısı `127.0.0.1` yereldir.
 - **SSE sınırları:** `X-API-Key`/Bearer zorunlu; tarayıcı `EventSource` özel
-  başlık gönderemez → `curl -N -H`, `fetch` veya `tgapi_client.py events`
+  başlık gönderemez → `curl -N -H`, `fetch` veya `python -m clients.tgapi_client events`
   kullanın (anahtarı query'ye koymayın); `timeout_seconds` 1..300 (vars. 120);
   job yoksa stream başlamadan 404 JSON zarfı; terminalde `event: end`, süre
   dolarsa `event: timeout`; ~10 sn'de bir `: ping`; istemci bağlantıyı kesince
@@ -2468,7 +2504,7 @@ Kalan plan (öncelik sırasına göre adaylar):
 | **Yükleme yavaş (ör. < 5 MB/s)** | `GET /v1/health` → `aes_backend`: `cryptg` olmalı. `pyaes`/`libssl` ise `cryptg` kurun (Kurulum notu). `concurrency` 8–16 deneyin; `part_size_kb=512`; `flood_waits`/`retries` yüksekse flood veya ağ sorunu; CPU/disk yükünü kontrol edin. |
 | **`aes_backend` `pyaes`/`libssl`** | `cryptg` yüklenmemiş; çalışır ama yavaş. `.venv/bin/pip install --no-deps cryptg` (veya `requirements.txt`); sunucuyu yeniden başlatın. |
 | **Port 8099 kullanımda** | Eski sunucu süreci çalışıyor olabilir: `data/server.pid` / `ps aux | grep uvicorn`. Tek süreç bırakın; veya `TGAPI_PORT=8100 bash run.sh` (istemcide `TGAPI_URL=http://127.0.0.1:8100`). |
-| **MCP yanıt vermiyor / istemci bağlanamıyor** | `examples/mcp_test.py` çalıştırın. stdout'a log karışmamalı (loglar stderr); komut/argüman yolları mutlak olmalı; `.venv/bin/python` mevcut olmalı; sunucu ayakta olmalı. MCP sürecini anahtar değişikliğinden sonra yeniden başlatın. |
+| **MCP yanıt vermiyor / istemci bağlanamıyor** | `examples/mcp/mcp_test.py` çalıştırın. stdout'a log karışmamalı (loglar stderr); `python -m clients.tgapi_mcp` için `cwd` (`telegram-api/`) veya `PYTHONPATH` doğru olmalı (komut yolu mutlak olabilir); `.venv/bin/python` mevcut olmalı; sunucu ayakta olmalı. MCP sürecini anahtar değişikliğinden sonra yeniden başlatın. |
 | **MCP'de `isError:false` ama iş başarısız** | Beklenen davranış: `isError` yalnızca API/doğrulama/taşıma hatası içindir. `job.status` (`failed`/`canceled`), `job.error.code`, `job.error.retryable` alanlarına bakın. |
 | **`timed_out: true`** | Hata değil; bekleme süresi doldu. `tg_get_job`/`GET /v1/jobs/{id}` ile durumu okuyup tekrar bekleyin. |
 | **`DUPLICATE_UPLOAD` (409)** | `precheck:true` eşleşme buldu; job oluşmadı. `details.matches` nedenlerini (caption/size/name/hash) inceleyin; gerçekten yeni kopya isteniyorsa `precheck` olmadan veya yeni `idempotency_key` ile gönderin. Önce `precheck` CLI/MCP ile salt okunur bakabilirsiniz. |
@@ -2481,10 +2517,10 @@ Kalan plan (öncelik sırasına göre adaylar):
 | **Albüm 422 `VALIDATION_ERROR` / `UPLOAD_FAILED`** | `items` 1..10 öğe olmalı, her öğede `file_path` bulunmalı, bilinmeyen alan (ör. `dry_run`) gönderilmemelidir; `target` zorunludur. Karışık sınıf `grouped=false` vermesi normaldir (hata değil). Her öğe kendi boyut sınırına tabidir (`FILE_TOO_LARGE`); `UPLOAD_FAILED` (502, `retryable=true`, `sendMultiMedia` RPC) → `retry` veya yeni `POST /v1/albums`; `FLOOD_WAIT` → bekleyip tekrar; `MESSAGE_NOT_FOUND` (job `failed`, 404 eşdeğeri; mesaj gitmez) → geçerli `reply_to_message_id`; `VIDEO_METADATA_FAILED` → `as=auto`/`document`. Albümde dry-run yoktur. |
 | **Albümde retry sonrası çift mesaj / kısmi gönderim** | Çok koşullu albümde (ör. video + `.srt`) ilk koşu gönderildikten sonra sonraki koşu hata verirse job `failed` olur; ilk koşunun mesajları geri alınamaz. `retry` aynı isteği yeni job olarak çalıştırır: tüm öğeler yeniden yüklenir ve ilk koşu dahil tüm koşular yeniden gönderilir → **çift mesaj riski (dedupe yok)**. `result.groups` yalnızca başarılı (`done`) job'da vardır; `failed`/`canceled` job'da `result` yoktur (`null`). Retry öncesi kısmi gönderimde hangi mesajların gittiğini `GET /v1/messages?chat=me` ile kontrol edin. `cancel_event` koşular arasında tetiklenirse önceki koşuların mesajları da geri alınamaz. |
 | **`PATH_NOT_ALLOWED` (indirme)** | `dest_dir` izinli kök dışında (ör. `/etc/...`). `/tmp/...` veya ev dizini altında bir dizin verin; izinli kökler `TGAPI_ALLOWED_ROOTS`. |
-| **Webhook `delivered:false`** | `test` ucu tek deneme atar; alıcı çalışmıyor, yol/port yanlış veya 2xx dışı yanıt veriyor olabilir. Alıcıyı `examples/webhook_receiver.py --self-test` ile doğrulayın; `GET /v1/webhooks/{id}/deliveries` → `last_status_code`/`last_error` bakın. `job` olayları en fazla 3 kez denenir (1 sn, 5 sn). |
+| **Webhook `delivered:false`** | `test` ucu tek deneme atar; alıcı çalışmıyor, yol/port yanlış veya 2xx dışı yanıt veriyor olabilir. Alıcıyı `examples/webhook/webhook_receiver.py --self-test` ile doğrulayın; `GET /v1/webhooks/{id}/deliveries` → `last_status_code`/`last_error` bakın. `job` olayları en fazla 3 kez denenir (1 sn, 5 sn). |
 | **Webhook imzası doğrulanmıyor** | Ham gövdeyi (JSON'u yeniden serialize etmeden) `HMAC-SHA256(secret, raw_body)` ile hesaplayın; başlık `X-TGAI-Signature: sha256=<hex>`. Secret yalnız create yanıtında düz metin döner; kaybettiyseniz `PATCH {"secret":"yeni-en-az-8-karakter"}` ile yenileyin. |
 | **Webhook silinmiyor / DELETE 405** | Tasarım gereği silme ucu yoktur; `PATCH {"enabled":false}` ile devre dışı bırakın (kayıt listede kalır). |
-| **SSE 401 / `EventSource` bağlanmıyor** | SSE auth zorunludur; `EventSource` özel başlık gönderemez. `curl -N -H "X-API-Key: ..." -H 'Accept: text/event-stream' ...` veya `tgapi_client.py events JOB_ID` / `fetch` kullanın. Anahtarı URL query'sine koymayın. |
+| **SSE 401 / `EventSource` bağlanmıyor** | SSE auth zorunludur; `EventSource` özel başlık gönderemez. `curl -N -H "X-API-Key: ..." -H 'Accept: text/event-stream' ...` veya `python -m clients.tgapi_client events JOB_ID` / `fetch` kullanın. Anahtarı URL query'sine koymayın. |
 | **SSE hemen kapanıyor / `event: timeout`** | Job zaten terminal olabilir (hemen `job` + `end` gelir) veya `timeout_seconds` doldu (`event: timeout`). Job yoksa stream başlamadan 404 JSON zarfı döner; `job_id`'yi `jobs`/`upload --json` ile doğrulayın. |
 | **Precheck `exists:true` ama mesaj bana ait değil** | `matches` içindeki `source`/`message_id`/`reasons` alanlarına bakın; `hash` eşleşmesi `uploads` kaynaklıdır (`job_id` dolu), `caption/size/name` eşleşmeleri `telegram` kaynaklıdır. `scan_limit` yalnız son N mesajı tarar; eski eşleşmeler görünmeyebilir. |
 | **Arama sonucu boş / eksik** | Global arama Telegram'ın kendi aramasına bağlıdır; forum konusu araması bu kurulumda son 200 konu mesajında yerel filtredir (daha eskiler görünmeyebilir). `chat`+`topic` doğru mu, `is_forum` true mu kontrol edin. |
@@ -2500,17 +2536,19 @@ telegram-api/
 ├── README.md                  # Bu dosya: ürün, kurulum, API, MCP, sorun giderme
 ├── CONTRACT.md                # Ürün sözleşmesi (tek doğruluk kaynağı)
 ├── llms.txt                   # AI/LLM için kısa özet + uçlar + dosya linkleri
+├── clients/
+│   ├── tgapi_client/          # Stdlib Python istemcisi + CLI (`python -m clients.tgapi_client`; health, accounts, upload, send, job, wait, jobs, cancel, retry, chats, messages, topics, search, precheck, download, forward, album, webhook, events)
+│   └── tgapi_mcp/             # MCP stdio JSON-RPC 2.0 sunucusu (`python -m clients.tgapi_mcp`; 14 araç; stdlib; webhook MCP aracı yok)
 ├── docs/
 │   ├── AI_KULLANIM.md         # AI ajanı rehberi (akış, hata/retry, örnekler, prompt'lar)
-│   └── openapi.json           # OpenAPI 3.1.0 şeması (GET /openapi.json'dan alınmış)
-├── tgapi_client.py            # Stdlib Python istemcisi + CLI (health, accounts, upload [--precheck/--reply-to], send [--reply-to], job, wait, jobs, cancel, retry, chats, messages, topics, search, precheck, download, forward, album, webhook, events)
-├── mcp_server.py              # MCP stdio JSON-RPC 2.0 sunucusu (14 araç; stdlib; webhook MCP aracı yok)
+│   ├── openapi.json           # OpenAPI 3.1.0 şeması (GET /openapi.json'dan alınmış)
+│   └── notes/                 # ALBUM_NOTES.md, BACKEND_NOTES.md, FEATURES_NOTES.md, FORWARD_NOTES.md, TOPICS_NOTES.md, ROOT_DOGRULAMA.md
 ├── examples/
-│   ├── README.md              # Örneklerin özeti ve güvenli çalıştırma notları (yeni bölümler + opt-in bayraklar)
-│   ├── curl_examples.sh       # curl örnekleri (güvenli varsayılan: konuşma/arama/medya/precheck/webhook kaydı; --download, --forward, --sse, --webhook, --send, --album opt-in)
-│   ├── python_client_demo.py  # tgapi_client kullanım demosu (salt okunur: topics, search, medya, precheck, webhook listesi; --download-small, --dry-run-mb, --send-small)
-│   ├── webhook_receiver.py    # Yerel webhook alıcısı: HMAC-SHA256 doğrulama, 401/500/retry, Stremio tetikleme örneği, --register, --self-test (14 kontrol)
-│   └── mcp_test.py            # MCP stdio duman testi (62 kontrol; initialize → tools/list 14 araç → tg_health → topic/arama/precheck okuma → hata/şema)
+│   ├── README.md              # Örneklerin özeti ve güvenli çalıştırma notları
+│   ├── curl/curl_examples.sh  # curl örnekleri (güvenli varsayılan; --download, --forward, --sse, --webhook, --send, --album opt-in)
+│   ├── python/python_client_demo.py  # İstemci kullanım demosu (salt okunur; --download-small, --dry-run-mb, --send-small)
+│   ├── webhook/webhook_receiver.py   # Yerel webhook alıcısı (HMAC-SHA256, retry, Stremio, --register, --self-test 14 kontrol)
+│   └── mcp/mcp_test.py        # MCP stdio duman testi (62 kontrol; initialize → tools/list 14 araç → tg_health → okuma → hata/şema)
 ├── .env.example               # Tüm ortam değişkenleri (örnek değerler; gerçek anahtar yok)
 ├── config/
 │   ├── accounts.example.json  # Örnek hesap yapılandırması (gerçek session yolu yok)
@@ -2518,9 +2556,29 @@ telegram-api/
 ├── .env                       # Gerçek yapılandırma (gizli; repoya eklemeyin)
 ├── requirements.txt           # fastapi, uvicorn, telethon, cryptg, httpx, pytest
 ├── run.sh                     # Sunucuyu başlatır (tek worker, 127.0.0.1:8099)
-├── tgapi/                     # Backend: main, worker, upload_engine, telegram_manager, db, config, auth, errors, models, paths (topic uçları dahil)
+├── tgapi/                     # Backend paketi (modüler yapı)
+│   ├── main.py                # İnce entrypoint: create_app + app
+│   ├── __main__.py            # `python -m tgapi` → uvicorn (tek worker)
+│   ├── app/                   # factory.py, dependencies.py, error_handlers.py
+│   ├── api/                   # router.py, routes/*, schemas/*
+│   ├── services/              # iş kuralları (upload, album, forward, download, message, chat, search, precheck, webhook, health, account, job)
+│   ├── workers/               # worker.py, state_machine.py, runners/*, results/*
+│   ├── persistence/           # database.py, repositories/*
+│   ├── uploads/               # engine.py, media.py, sender.py
+│   ├── telegram/              # manager.py, sending.py, reading.py, mapping.py
+│   ├── events/                # signing.py, payloads.py, dispatcher.py, sse.py
+│   ├── config/                # settings.py, env.py
+│   ├── security/              # auth.py, paths.py, request_ids.py
+│   └── domain/                # errors, envelopes, constants, filenames, hashing, ids, links, targets, time, urls
 ├── scripts/smoke_test.py      # Backend smoke testi
-├── tests/                     # QA test paketi + QA raporları (tests/QA-RAPORU.md, QA-FEATURES-RAPORU.md)
+├── tests/                     # QA test paketi (tests/reports/QA-*.md raporları)
+│   ├── conftest.py
+│   ├── unit/test_unit_*.py
+│   ├── integration/api/test_api_*.py
+│   ├── integration/mcp/test_mcp.py
+│   ├── helpers/qa_helpers.py · features_helpers.py
+│   ├── reports/QA-*.md
+│   └── logs/
 ├── data/                      # Runtime: tgapi.sqlite3, server.log, server.pid, tmp/ (kalıcı değil)
 └── .venv/                     # Python 3.10 sanal ortamı (kurulu)
 ```
@@ -2534,18 +2592,23 @@ bu dizindeki [CONTRACT.md](CONTRACT.md)'dir.
 ## Katkı ve test
 
 - Sözleşme: [CONTRACT.md](CONTRACT.md) — çelişkide bu dosya ve sözleşme esastır.
-- Testler: `tests/` (api-qa); `.venv/bin/python -m pytest tests -q`. Testler
-  canlı sunucu (`127.0.0.1:8099`) bekler; `test` hesabı + `me` hedefi; silme yok.
-- Doküman/istemci doğrulaması: `bash examples/curl_examples.sh` (güvenli
+- Testler (api-qa): `tests/unit/test_unit_*.py` (`-m unit`, 200 birim test),
+  `tests/integration/api/test_api_*.py`, `tests/integration/mcp/test_mcp.py`
+  (toplam **565 collected** = **200 unit** + **365 integration**); komut:
+  `.venv/bin/python -m pytest -q` veya yalnız birim:
+  `.venv/bin/python -m pytest -q -m unit` (200 passed, 365 deselected).
+  Testler canlı sunucu (`127.0.0.1:8099`) bekler; `test` hesabı + `me` hedefi;
+  silme yok. Tam integration suite bu doğrulama turunda **yeniden koşulmadı**.
+- Doküman/istemci doğrulaması: `bash examples/curl/curl_examples.sh` (güvenli
   varsayılan; `--download`, `--forward`, `--sse`, `--webhook`, `--send`, `--album` opt-in),
-  `.venv/bin/python examples/python_client_demo.py`,
-  `.venv/bin/python examples/mcp_test.py` (62 kontrol),
-  `.venv/bin/python examples/webhook_receiver.py --self-test` (14 kontrol),
-  `curl -s .../openapi.json | jq .`, `tgapi_client.py --help` / `health` /
-  `accounts` / dry-run upload, `tgapi_client.py search ...`,
-  `tgapi_client.py precheck ...`, `tgapi_client.py topics ...`,
-  `tgapi_client.py forward --help` / kaynak doğrulama hataları (salt okunur),
-  `tgapi_client.py album --help` / `--file`/`--target`/öğe limiti doğrulama
+  `.venv/bin/python examples/python/python_client_demo.py`,
+  `.venv/bin/python examples/mcp/mcp_test.py` (62 kontrol),
+  `.venv/bin/python examples/webhook/webhook_receiver.py --self-test` (14 kontrol),
+  `curl -s .../openapi.json | jq .`, `python -m clients.tgapi_client --help` / `health` /
+  `accounts` / dry-run upload, `python -m clients.tgapi_client search ...`,
+  `python -m clients.tgapi_client precheck ...`, `python -m clients.tgapi_client topics ...`,
+  `python -m clients.tgapi_client forward --help` / kaynak doğrulama hataları (salt okunur),
+  `python -m clients.tgapi_client album --help` / `--file`/`--target`/öğe limiti doğrulama
   hataları (salt okunur, HTTP isteği yok).
 - `docs/openapi.json` sunucudan alınmıştır; API değişince yenileyin:
   `curl -s http://127.0.0.1:8099/openapi.json -o docs/openapi.json`.

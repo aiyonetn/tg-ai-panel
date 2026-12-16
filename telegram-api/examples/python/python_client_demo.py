@@ -18,12 +18,12 @@ hedeflidir:
                       ile yükleme hızını ölçer (mesaj gönderilmez; dosya silinir).
 
 Örnekler:
-    .venv/bin/python examples/python_client_demo.py
-    .venv/bin/python examples/python_client_demo.py --search --precheck   # salt okunur (varsayılan)
-    .venv/bin/python examples/python_client_demo.py --dry-run-mb 32
-    .venv/bin/python examples/python_client_demo.py --download-small      # mevcut dosyayı indir
-    .venv/bin/python examples/python_client_demo.py --send-small          # GERÇEK GÖNDERİM
-    TGAPI_URL=http://127.0.0.1:8099 .venv/bin/python examples/python_client_demo.py
+    .venv/bin/python examples/python/python_client_demo.py
+    .venv/bin/python examples/python/python_client_demo.py --search --precheck   # salt okunur (varsayılan)
+    .venv/bin/python examples/python/python_client_demo.py --dry-run-mb 32
+    .venv/bin/python examples/python/python_client_demo.py --download-small      # mevcut dosyayı indir
+    .venv/bin/python examples/python/python_client_demo.py --send-small          # GERÇEK GÖNDERİM
+    TGAPI_URL=http://127.0.0.1:8099 .venv/bin/python examples/python/python_client_demo.py
 
 Yapılandırma: TGAPI_URL (vars. http://127.0.0.1:8099), TGAPI_API_KEY (ortam
 değişkeni veya telegram-api/.env). Yalnızca `test` hesabı / `me` hedefi kullanılır.
@@ -38,7 +38,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-PROJECT_DIR = Path(__file__).resolve().parent.parent
+PROJECT_DIR = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
@@ -431,7 +431,7 @@ def step_send_small(client: TGAPIClient, account: Optional[str]) -> int:
         content = (
             "TGAPI Python istemci demosu\n"
             f"token: {token}\n"
-            "Bu dosya `examples/python_client_demo.py --send-small` ile gönderildi.\n"
+            "Bu dosya `examples/python/python_client_demo.py --send-small` ile gönderildi.\n"
         )
         path.write_text(content, encoding="utf-8")
         body: Dict[str, Any] = {
