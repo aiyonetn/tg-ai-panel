@@ -1152,15 +1152,25 @@ def test_setup_html_contains_required_flow_and_no_external_assets():
     assert "function isSetupClosedError" in html
 
 
+def _effective_routes(routes):
+    for route in routes:
+        if hasattr(route, "effective_candidates"):
+            yield from _effective_routes(route.effective_candidates())
+        else:
+            yield route
+
+
 def test_setup_qr_status_route_is_async(tmp_path):
     app = create_app(config=_config(tmp_path))
     matches = [
         route
-        for route in app.routes
+        for route in _effective_routes(app.routes)
         if getattr(route, "path", None) == "/setup/api/login/qr/{account}/{login_id}"
     ]
     assert len(matches) == 1
-    assert inspect.iscoroutinefunction(matches[0].endpoint), "qr_status route event loop içinde async çalışmalı"
+    route = matches[0]
+    assert "GET" in (getattr(route, "methods", None) or set())
+    assert inspect.iscoroutinefunction(route.endpoint), "qr_status route event loop içinde async çalışmalı"
 
 
 def test_setup_page_route_html_and_disabled_redirect(tmp_path):

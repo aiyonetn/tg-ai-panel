@@ -2994,11 +2994,11 @@ bu dizindeki [CONTRACT.md](CONTRACT.md)'dir.
 ## Katkı ve test
 
 - Sözleşme: [CONTRACT.md](CONTRACT.md) — çelişkide bu dosya ve sözleşme esastır.
-- Testler (api-qa): `tests/unit/test_unit_*.py` (`-m unit`, **401 birim test**),
+- Testler (api-qa): `tests/unit/test_unit_*.py` (`-m unit`, **452 birim test**),
   `tests/integration/api/test_api_*.py`, `tests/integration/mcp/test_mcp.py`
-  (toplam **765 collected** = **401 unit** + **364 integration**); komut:
+  (toplam **816 collected** = **452 unit** + **364 integration**); komut:
   `.venv/bin/python -m pytest -q` veya yalnız birim:
-  `.venv/bin/python -m pytest -q -m unit` (**401 passed, 364 deselected, 0 skip**).
+  `.venv/bin/python -m pytest -q -m unit` (**452 passed, 364 deselected, 0 skip**).
   Testler canlı sunucu (`127.0.0.1:8099`) bekler; `test` hesabı + `me` hedefi;
   HTTP `DELETE` yoktur ve test akışları bilinçli mesaj silmez (mesaj silme
   yalnız açık `POST /v1/messages/delete` çağrısı; geri alınamaz). Tam
