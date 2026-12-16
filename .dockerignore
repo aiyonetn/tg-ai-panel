@@ -1,0 +1,41 @@
+# Git / editör
+.git
+.gitignore
+.idea
+.vscode
+
+# Sanal ortamlar ve Python önbellekleri
+.venv
+**/.venv
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/.pytest_cache
+
+# Sırlar ve yerel yapılandırma (ASLA image'a girmez)
+.env
+.env.*
+**/.env
+**/.env.*
+**/*.env
+telegram-api/config/telegram.env
+telegram-api/config/*.env
+**/telegram.env
+**/*.session
+telegram-api/config/accounts.json
+
+# Çalışma zamanı verisi / kullanıcı dosyaları
+telegram-api/data
+telegram-api/files
+telegram-api/downloads
+telegram-api/tests/logs
+telegram-api/.ai_edit_probe.txt
+
+# Testler ve araştırma/rapor artefaktları
+telegram-api/tests
+arastirma
+rapor
+
+# Geliştirme betikleri (container çalışması için gerekmez)
+install.sh
+Makefile

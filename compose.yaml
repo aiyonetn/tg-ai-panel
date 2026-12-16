@@ -1,0 +1,42 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: tgapi:local
+    container_name: tgapi
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:8099:8099"
+    env_file:
+      - telegram-api/.env
+    environment:
+      # Container içi değerler .env'deki native varsayılanları ezer.
+      TGAPI_HOST: 0.0.0.0
+      TGAPI_PORT: "8099"
+      TGAPI_DATA_DIR: /data
+      TGAPI_ACCOUNTS_FILE: /config/accounts.json
+      TGAPI_ALLOWED_ROOTS: /files:/downloads
+      TGAPI_ENV_FILE: /config/telegram.env
+    volumes:
+      - ./telegram-api/data:/data
+      - ./telegram-api/config:/config
+      - ./telegram-api/files:/files
+      - ./telegram-api/downloads:/downloads
+    user: "${UID:-1000}:${GID:-1000}"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/v1/health', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3

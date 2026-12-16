@@ -5,6 +5,9 @@
 **/.env
 **/.env.*
 !**/.env.example
+**/*.env
+**/telegram.env
+telegram-api/config/telegram.env
 *.session
 **/*.session
 **/.hesap_ekle.json
